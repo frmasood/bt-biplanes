@@ -66,6 +66,7 @@ export interface PlaneEntity {
   turnCd: number; // j
   fireCd: number; // k
   respawnTimer: number; // l
+  invincibleTicks: number; // Spawn protection timer (20Hz ticks)
   downedVy: number; // downward fall velocity during crippled fiery nosedive (state === 4)
 
   score: number; // m

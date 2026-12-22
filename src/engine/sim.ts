@@ -27,6 +27,31 @@ import type {
   WorldSnapshot,
 } from './types';
 
+/** Minimum squared distance from point (px, py) to segment (x1, y1)-(x2, y2) for swept bullet collision */
+function distSqPointToSegment(
+  px: number,
+  py: number,
+  x1: number,
+  y1: number,
+  x2: number,
+  y2: number
+): number {
+  const vx = x2 - x1;
+  const vy = y2 - y1;
+  const lenSq = vx * vx + vy * vy;
+  if (lenSq <= 0.0001) {
+    const dx = px - x1;
+    const dy = py - y1;
+    return dx * dx + dy * dy;
+  }
+  const t = Math.max(0, Math.min(1, ((px - x1) * vx + (py - y1) * vy) / lenSq));
+  const cx = x1 + t * vx;
+  const cy = y1 + t * vy;
+  const dx = px - cx;
+  const dy = py - cy;
+  return dx * dx + dy * dy;
+}
+
 export const EMPTY_INPUT: PlayerInput = {
   up: false,
   down: false,
@@ -69,6 +94,7 @@ function makePlane(
     turnCd: 0,
     fireCd: 0,
     respawnTimer: 0,
+    invincibleTicks: 50,
     downedVy: 0,
     score: 0,
     shotsFired: 0,
@@ -217,6 +243,7 @@ export class BiplanesSim {
     p.throttling = false;
     p.pilotState = 0;
     p.respawnTimer = 0;
+    p.invincibleTicks = 50;
     p.downedVy = 0;
     for (const s of p.smoke) s.x = -1;
     for (const b of p.bullets) b.y = 255;
@@ -712,6 +739,14 @@ export class BiplanesSim {
 
     if (p.turnCd > 0) p.turnCd--;
     if (p.fireCd > 0) p.fireCd--;
+    if (p.state === 0) {
+      // Always protected on the runway during takeoff roll + 45 ticks (2.25s) once airborne
+      p.invincibleTicks = Math.max(p.invincibleTicks, 45);
+    } else if (p.state === 1 && p.invincibleTicks > 0) {
+      p.invincibleTicks--;
+    } else if (p.state >= 2) {
+      p.invincibleTicks = 0;
+    }
 
     p.x = p.fpX >> 6;
     p.y = p.fpY >> 6;
@@ -822,10 +857,66 @@ export class BiplanesSim {
         this.recordShot(p, false);
         continue;
       }
+
+      const prevBx = b.x;
+      const prevBy = b.y;
       b.x += (fpSin(b.angle) * 10) >> 7;
       b.y -= (fpCos(b.angle) * 10) >> 7;
 
-      // Bullet wrap horizontally? In original f.java bullets didn't wrap, they went off-screen or expired in 20 ticks
+      // Check enemy targets using swept segment distance BEFORE ground deletion
+      // so fast 10px/tick bullets never tunnel through running pilots or planes!
+      if (enemy.active) {
+        // 1. Bullet vs enemy plane (respects spawn invincibility!)
+        if (enemy.state < 2 && enemy.invincibleTicks <= 0) {
+          if (distSqPointToSegment(ex, ey, prevBx, prevBy, b.x, b.y) < 88) {
+            enemy.damage++;
+            enemy.perfectRun = false;
+            if (enemy.damage > 2) {
+              this.cripplePlane(enemy);
+              if (enemy.pilotState === 0) {
+                p.score++;
+                this.notifyScoreChanged();
+              }
+            } else {
+              this.soundQueue.push('hit');
+            }
+            b.y = 255;
+            this.recordShot(p, true);
+            continue;
+          }
+        }
+
+        // 2. Bullet vs ejected / parachuting / ground-running enemy pilot (+2 points!)
+        if (enemy.pilotState > 0 && enemy.pilotState !== 3) {
+          // Center slightly above feet (epy - 2) when running on grass; generous 8.5px radius prevents tunneling
+          const targetPy = enemy.pilotState === 4 ? epy - 2 : epy;
+          if (distSqPointToSegment(epx, targetPy, prevBx, prevBy, b.x, b.y) < 72) {
+            this.soundQueue.push('splat');
+            enemy.pilotState = 3;
+            enemy.pilotFrame = 0;
+            enemy.pilotSubTick = 0;
+            b.y = 255;
+            this.recordShot(p, true);
+            p.score += 2;
+            this.notifyScoreChanged();
+            this.triggerTaunt(p);
+            continue;
+          }
+
+          // 3. Bullet vs open enemy parachute canopy
+          if (enemy.pilotState === 2) {
+            if (distSqPointToSegment(epx, epy - 11, prevBx, prevBy, b.x, b.y) < 90) {
+              this.soundQueue.push('chute_pop');
+              enemy.pilotState = 5;
+              b.y = 255;
+              this.recordShot(p, true);
+              continue;
+            }
+          }
+        }
+      }
+
+      // 4. Bullet vs ground or central barn
       const hitGround = b.y > 189;
       const hitBarn = b.y > 168 && b.x > 109 && b.x < 145;
       if (hitGround || hitBarn) {
@@ -835,60 +926,6 @@ export class BiplanesSim {
         b.y = 255;
         this.recordShot(p, false);
         continue;
-      }
-
-      if (!enemy.active) continue;
-
-      // 1. Bullet vs enemy plane (3rd hit disables plane in flames -> crashes into ground!)
-      if (enemy.state < 2) {
-        const dx = Math.abs(b.x - ex);
-        const dy = Math.abs(b.y - ey);
-        if (dx * dx + dy * dy < 80) {
-          enemy.damage++;
-          enemy.perfectRun = false;
-          if (enemy.damage > 2) {
-            this.cripplePlane(enemy);
-            if (enemy.pilotState === 0) {
-              p.score++;
-              this.notifyScoreChanged();
-            }
-          } else {
-            this.soundQueue.push('hit');
-          }
-          b.y = 255;
-          this.recordShot(p, true);
-          continue;
-        }
-      }
-
-      // 2. Bullet vs ejected enemy pilot (+2 points!)
-      if (enemy.pilotState > 0 && enemy.pilotState !== 3) {
-        const dx = Math.abs(b.x - epx);
-        const dy = Math.abs(b.y - epy);
-        if (dx * dx + dy * dy < 30) {
-          this.soundQueue.push('splat');
-          enemy.pilotState = 3;
-          enemy.pilotFrame = 0;
-          enemy.pilotSubTick = 0;
-          b.y = 255;
-          this.recordShot(p, true);
-          p.score += 2;
-          this.notifyScoreChanged();
-          this.triggerTaunt(p);
-          continue;
-        }
-
-        // 3. Bullet vs open enemy parachute
-        if (enemy.pilotState === 2) {
-          const chuteDy = Math.abs(b.y - (epy - 10));
-          if (dx < 10 && chuteDy < 5) {
-            this.soundQueue.push('chute_pop');
-            enemy.pilotState = 5;
-            b.y = 255;
-            this.recordShot(p, true);
-            continue;
-          }
-        }
       }
     }
 

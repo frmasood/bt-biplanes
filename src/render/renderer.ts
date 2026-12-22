@@ -1030,9 +1030,33 @@ export class GameRenderer {
 
       if (this.graphicsStyle === 'hd') {
         const bank = this.bankAmount[p.index];
+        const isInvincible = p.invincibleTicks > 0 && p.state < 2;
         const drawPlaneAt = (wx: number) => {
           ctx.save();
           ctx.translate(wx * SCALE, py * SCALE);
+
+          // Spawn invincibility shimmer ring so both players see spawn protection clearly
+          if (isInvincible) {
+            const pulse = 0.45 + 0.35 * Math.sin(now * 0.018);
+            const shieldR = 14.5 * SCALE;
+            ctx.save();
+            ctx.strokeStyle =
+              p.orientation === 3
+                ? `rgba(56, 189, 248, ${pulse.toFixed(3)})`
+                : `rgba(251, 113, 133, ${pulse.toFixed(3)})`;
+            ctx.fillStyle =
+              p.orientation === 3
+                ? `rgba(56, 189, 248, ${(pulse * 0.22).toFixed(3)})`
+                : `rgba(251, 113, 133, ${(pulse * 0.22).toFixed(3)})`;
+            ctx.lineWidth = 3;
+            ctx.beginPath();
+            ctx.arc(0, 0, shieldR, 0, Math.PI * 2);
+            ctx.fill();
+            ctx.stroke();
+            ctx.restore();
+            ctx.globalAlpha = 0.72 + 0.28 * Math.sin(now * 0.025);
+          }
+
           // Subtle 3D roll/bank foreshortening when turning + slight shudder when plunging in flames
           const shudder = p.state === 4 ? Math.sin(now * 0.06) * 0.08 : 0;
           if (shudder !== 0) ctx.rotate(shudder);
