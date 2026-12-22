@@ -60,8 +60,10 @@ async function bootstrap(): Promise<void> {
 
   const playerNameInput = document.getElementById('playerNameInput') as HTMLInputElement;
   const bluePilotSelect = document.getElementById('bluePilotSelect') as HTMLSelectElement;
+  const bluePortraitPreview = document.getElementById('bluePortraitPreview') as HTMLImageElement;
   const winScoreSelect = document.getElementById('winScoreSelect') as HTMLSelectElement;
   const aiSelect = document.getElementById('aiSelect') as HTMLSelectElement;
+  const aiPortraitPreview = document.getElementById('aiPortraitPreview') as HTMLImageElement;
   const tauntsCheck = document.getElementById('tauntsCheck') as HTMLInputElement;
   const touchCheck = document.getElementById('touchCheck') as HTMLInputElement;
   const touchControls = document.getElementById('touchControls') as HTMLElement;
@@ -232,10 +234,20 @@ async function bootstrap(): Promise<void> {
     };
   }
 
+  bluePilotSelect.addEventListener('change', () => {
+    const idx = Number(bluePilotSelect.value) || 0;
+    bluePortraitPreview.src = `./assets/remaster/sprites/s_${35 + idx}.png`;
+  });
+
+  aiSelect.addEventListener('change', () => {
+    const idx = Number(aiSelect.value) || 0;
+    aiPortraitPreview.src = `./assets/remaster/sprites/s_${39 + idx}.png`;
+  });
+
   // --- Toolbar toggles ---
   gfxToggleBtn.addEventListener('click', () => {
     renderer.graphicsStyle = renderer.graphicsStyle === 'hd' ? 'retro' : 'hd';
-    gfxToggleBtn.textContent = renderer.graphicsStyle === 'hd' ? 'HD 4x' : '2004 Pixel';
+    gfxToggleBtn.textContent = renderer.graphicsStyle === 'hd' ? 'HD Remaster' : '2004 Pixel';
     canvas.classList.toggle('retro-pixels', renderer.graphicsStyle === 'retro');
   });
 

@@ -481,6 +481,20 @@ dialog::backdrop {
   gap: 14px;
 }
 
+.pilot-picker-row {
+  display: flex;
+  align-items: center;
+  gap: 14px;
+}
+
+.portrait-preview {
+  border-radius: 12px;
+  border: 2px solid rgba(125, 211, 252, 0.55);
+  box-shadow: 0 6px 16px rgba(0, 0, 0, 0.4);
+  object-fit: cover;
+  flex-shrink: 0;
+}
+
 .field-grid {
   display: grid;
   grid-template-columns: repeat(auto-fit, minmax(180px, 1fr));

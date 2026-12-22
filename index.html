@@ -32,8 +32,8 @@
           <button type="button" class="btn btn-primary" command="show-modal" commandfor="menuDialog" id="openMenuBtn">
             New Match / P2P
           </button>
-          <button type="button" class="btn" id="gfxToggleBtn" title="Switch between 4x xBR HD Upscaled graphics and Original 2004 Pixels">
-            HD 4x
+          <button type="button" class="btn" id="gfxToggleBtn" title="Switch between newly generated HD Remaster art and Original 2004 Pixels">
+            HD Remaster
           </button>
           <button type="button" class="btn" id="camToggleBtn" title="Switch between Full 256x208 Arena and Classic 128x128 Nokia Follow-Cam">
             Full Sky
@@ -53,7 +53,7 @@
       <!-- Main Game Stage -->
       <main class="stage-wrap" id="stageWrap">
         <div class="canvas-frame">
-          <canvas id="gameCanvas" width="1024" height="832" aria-label="BT Biplanes dogfight arena"></canvas>
+          <canvas id="gameCanvas" width="1536" height="1248" aria-label="BT Biplanes dogfight arena"></canvas>
 
           <!-- Connection / Match Banner Overlay -->
           <div class="overlay-banner" id="statusOverlay" hidden>
@@ -96,36 +96,39 @@
       <div class="modal-header">
         <div>
           <h1 id="menuDialogTitle">Bluetooth Biplanes — Open Sky Lobby</h1>
-          <p class="modal-subtitle">100% Serverless WebRTC P2P • Authentic 2004 Morpheme Physics • 4x xBR HD Upscaled</p>
+          <p class="modal-subtitle">100% Serverless WebRTC P2P • Authentic 2004 Morpheme Physics • New HD Pixel-Art Remaster</p>
         </div>
         <button type="button" class="btn-close" command="close" commandfor="menuDialog" aria-label="Close menu">✕</button>
       </div>
 
       <div class="modal-body">
-        <!-- Pilot & Callsign Selector -->
+        <!-- Pilot & Callsign Selector with Live HD Portrait Preview -->
         <section class="panel-card">
-          <div class="field-grid">
-            <label class="field">
-              <span>Your Callsign</span>
-              <input type="text" id="playerNameInput" maxlength="16" placeholder="Ace Pilot" value="Ace Pilot" />
-            </label>
-            <label class="field">
-              <span>Your Pilot</span>
-              <select id="bluePilotSelect">
-                <option value="0">Victoria</option>
-                <option value="1">Windy</option>
-                <option value="2">Arthur</option>
-                <option value="3">Balloon-Headed Boy</option>
-              </select>
-            </label>
-            <label class="field">
-              <span>Match Format</span>
-              <select id="winScoreSelect">
-                <option value="10" selected>Compete (First to 10)</option>
-                <option value="5">Quick Sortie (First to 5)</option>
-                <option value="0">Practice (Endless)</option>
-              </select>
-            </label>
+          <div class="pilot-picker-row">
+            <img id="bluePortraitPreview" class="portrait-preview" src="./assets/remaster/sprites/s_35.png" alt="Selected pilot portrait" width="68" height="68" />
+            <div class="field-grid" style="flex: 1">
+              <label class="field">
+                <span>Your Callsign</span>
+                <input type="text" id="playerNameInput" maxlength="16" placeholder="Ace Pilot" value="Ace Pilot" />
+              </label>
+              <label class="field">
+                <span>Your Pilot</span>
+                <select id="bluePilotSelect">
+                  <option value="0">Victoria</option>
+                  <option value="1">Windy</option>
+                  <option value="2">Arthur</option>
+                  <option value="3">Balloon-Headed Boy</option>
+                </select>
+              </label>
+              <label class="field">
+                <span>Match Format</span>
+                <select id="winScoreSelect">
+                  <option value="10" selected>Compete (First to 10)</option>
+                  <option value="5">Quick Sortie (First to 5)</option>
+                  <option value="0">Practice (Endless)</option>
+                </select>
+              </label>
+            </div>
           </div>
         </section>
 
@@ -173,15 +176,18 @@
               Battle the original 2004 computer aces with authentic AI &amp; speech-bubble taunts, or share one keyboard.
             </p>
 
-            <label class="field">
-              <span>AI Opponent Difficulty</span>
-              <select id="aiSelect">
-                <option value="0">Arno (Easy)</option>
-                <option value="1" selected>Hans (Medium)</option>
-                <option value="2">FiFi (Hard)</option>
-                <option value="3">STINKOR (Expert)</option>
-              </select>
-            </label>
+            <div class="pilot-picker-row">
+              <img id="aiPortraitPreview" class="portrait-preview" src="./assets/remaster/sprites/s_40.png" alt="AI opponent portrait" width="60" height="60" />
+              <label class="field" style="flex: 1">
+                <span>AI Opponent Difficulty</span>
+                <select id="aiSelect">
+                  <option value="0">Arno (Easy)</option>
+                  <option value="1" selected>Hans (Medium)</option>
+                  <option value="2">FiFi (Hard)</option>
+                  <option value="3">STINKOR (Expert)</option>
+                </select>
+              </label>
+            </div>
 
             <div class="stack-btns">
               <button type="button" class="btn btn-primary" id="startAiBtn" autofocus>
