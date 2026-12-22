@@ -9,7 +9,7 @@ const SCALE = 6; // 256x208 -> 1536x1248 Full HD+ internal canvas
 const SKY_COLOR = '#00CCFF';
 
 interface VfxParticle {
-  kind: 'flame' | 'smoke' | 'ember' | 'ground_fire';
+  kind: 'flame' | 'smoke' | 'ember' | 'ground_fire' | 'vortex';
   wx: number; // world X (0..256)
   wy: number; // world Y (0..208)
   vx: number; // world units / sec
@@ -51,10 +51,12 @@ export class GameRenderer {
   private assets: LoadedAssets;
   private victoryTick = 0;
 
-  // 60 FPS dynamic fire, smoke, ground-wreck & screen-shake state
+  // 60 FPS dynamic fire, smoke, ground-wreck, pendulum chute & 2.5D motion state
   private particles: VfxParticle[] = [];
   private crashSites: CrashSite[] = [];
   private prevPlaneStates: [number, number] = [0, 0];
+  private chuteSwing: [number, number] = [0, 0];
+  private bankAmount: [number, number] = [0, 0];
   private shakeTimer = 0;
   private shakeMagnitude = 0;
   private lastVfxTime = performance.now();
@@ -88,6 +90,8 @@ export class GameRenderer {
     this.particles = [];
     this.crashSites = [];
     this.prevPlaneStates = [0, 0];
+    this.chuteSwing = [0, 0];
+    this.bankAmount = [0, 0];
     this.shakeTimer = 0;
   }
 
@@ -253,7 +257,7 @@ export class GameRenderer {
     this.ctx.restore();
   }
 
-  // --- 60 FPS Streaming Fire, Smoke & Ground Wreckage Particle Engine ---
+  // --- 60 FPS Streaming Fire (2-Hit Slight vs 3-Hit Full Blaze), Smoke, Vortex & Pendulum Physics ---
 
   private stepVfxParticles(world: WorldSnapshot, interp: number): void {
     const now = performance.now();
@@ -268,10 +272,19 @@ export class GameRenderer {
       const p = world.planes[idx];
       const prevState = this.prevPlaneStates[idx];
 
+      // Smooth 3D bank/roll foreshortening amount during turns
+      const targetBank = p.state === 1 && p.turnCd > 0 ? 1 : 0;
+      this.bankAmount[idx] += (targetBank - this.bankAmount[idx]) * Math.min(1, dt * 10);
+
+      // Smooth physical pendulum swing for parachuting pilot
+      const naturalSway = Math.sin(now * 0.0042 + idx * 2.1) * 0.13;
+      const windSwing = p.pilotState === 2 ? -p.pilotVx * 0.0085 + naturalSway : 0;
+      this.chuteSwing[idx] += (windSwing - this.chuteSwing[idx]) * Math.min(1, dt * 7);
+
       // Detect exact transition into ground crash (state === 2)
       if (p.state === 2 && prevState !== 2) {
-        this.shakeTimer = 0.24;
-        this.shakeMagnitude = 7.5;
+        this.shakeTimer = 0.26;
+        this.shakeMagnitude = 8.0;
         this.spawnGroundCrashBurst(p.x, p.y, p.orientation);
       }
       this.prevPlaneStates[idx] = p.state;
@@ -283,77 +296,128 @@ export class GameRenderer {
       const dirX = fpSin(p.angle) / 128;
       const dirY = -fpCos(p.angle) / 128;
 
-      // Engine cowling emitter position (slightly forward of cockpit center)
-      const engX = px + dirX * 5.5;
-      const engY = py + dirY * 5.5;
+      const engX = px + dirX * 6.0;
+      const engY = py + dirY * 6.0;
 
-      // 1 hit: puffing light-grey engine smoke
+      // High-speed dive wingtip air-vortex ribbons
+      if (p.state === 1 && p.speed > 265 && Math.random() < dt * 40) {
+        const perpX = -dirY;
+        const perpY = dirX;
+        const side = Math.random() < 0.5 ? 1 : -1;
+        this.particles.push({
+          kind: 'vortex',
+          wx: px + perpX * side * 6.5 - dirX * 3,
+          wy: py + perpY * side * 6.5 - dirY * 3,
+          vx: -dirX * 8,
+          vy: -dirY * 8,
+          age: 0,
+          maxAge: 0.24,
+          sizeStart: 1.1,
+          sizeEnd: 2.2,
+          seed: 1,
+        });
+      }
+
+      // 1 HIT: light grey engine exhaust wisps
       if (p.state < 2 && p.damage === 1) {
-        if (Math.random() < dt * 26) {
+        if (Math.random() < dt * 24) {
           this.particles.push({
             kind: 'smoke',
-            wx: engX + (Math.random() - 0.5) * 2.5,
-            wy: engY + (Math.random() - 0.5) * 2.5,
-            vx: -dirX * 14 + (Math.random() - 0.5) * 7,
-            vy: -dirY * 14 - 8 + (Math.random() - 0.5) * 6,
+            wx: engX + (Math.random() - 0.5) * 2.2,
+            wy: engY + (Math.random() - 0.5) * 2.2,
+            vx: -dirX * 14 + (Math.random() - 0.5) * 6,
+            vy: -dirY * 14 - 7 + (Math.random() - 0.5) * 5,
             age: 0,
-            maxAge: 0.65 + Math.random() * 0.35,
-            sizeStart: 3.2,
-            sizeEnd: 9.5,
-            seed: 0.72, // light grey
+            maxAge: 0.6 + Math.random() * 0.3,
+            sizeStart: 2.8,
+            sizeEnd: 8.2,
+            seed: 0.74, // light grey
           });
         }
       }
 
-      // 2 hits (ON FIRE!) or state === 4 (CRIPPLED FIERY NOSEDIVE TO GROUND!)
-      const onFire = (p.state < 2 && p.damage >= 2) || p.state === 4;
-      if (onFire) {
-        const intensity = p.state === 4 ? 1.85 : 1.0;
-
-        // Streaming licking flames along slipstream!
-        const flameCount = Math.random() < dt * 65 * intensity ? (p.state === 4 ? 2 : 1) : 0;
-        for (let k = 0; k < flameCount; k++) {
+      // 2 HITS: SLIGHTLY ON FIRE (localized small engine-cowling flame + steady thin smoke)
+      if (p.state < 2 && p.damage === 2) {
+        if (Math.random() < dt * 32) {
           this.particles.push({
             kind: 'flame',
-            wx: engX + (Math.random() - 0.5) * 3.0,
-            wy: engY + (Math.random() - 0.5) * 3.0,
-            vx: -dirX * (22 + Math.random() * 14) + (Math.random() - 0.5) * 9,
-            vy: -dirY * (22 + Math.random() * 14) - 10 + (Math.random() - 0.5) * 9,
+            wx: engX + (Math.random() - 0.5) * 1.8,
+            wy: engY + (Math.random() - 0.5) * 1.8,
+            vx: -dirX * (16 + Math.random() * 10) + (Math.random() - 0.5) * 6,
+            vy: -dirY * (16 + Math.random() * 10) - 7 + (Math.random() - 0.5) * 6,
             age: 0,
-            maxAge: (0.22 + Math.random() * 0.16) * (p.state === 4 ? 1.25 : 1.0),
-            sizeStart: (4.4 + Math.random() * 1.8) * (p.state === 4 ? 1.2 : 1.0),
-            sizeEnd: 1.0,
+            maxAge: 0.16 + Math.random() * 0.10,
+            sizeStart: 2.2 + Math.random() * 1.0,
+            sizeEnd: 0.6,
             seed: Math.random(),
           });
         }
-
-        // Trailing dark smoke plumes behind the flames
-        if (Math.random() < dt * 38 * intensity) {
+        if (Math.random() < dt * 28) {
           this.particles.push({
             kind: 'smoke',
-            wx: engX - dirX * 4 + (Math.random() - 0.5) * 3.5,
-            wy: engY - dirY * 4 + (Math.random() - 0.5) * 3.5,
-            vx: -dirX * 12 + (Math.random() - 0.5) * 8,
-            vy: -dirY * 12 - 12 + (Math.random() - 0.5) * 6,
+            wx: engX - dirX * 2.5 + (Math.random() - 0.5) * 2.5,
+            wy: engY - dirY * 2.5 + (Math.random() - 0.5) * 2.5,
+            vx: -dirX * 13 + (Math.random() - 0.5) * 7,
+            vy: -dirY * 13 - 10 + (Math.random() - 0.5) * 5,
             age: 0,
-            maxAge: 0.75 + Math.random() * 0.45,
-            sizeStart: 3.8,
-            sizeEnd: p.state === 4 ? 13.5 : 10.5,
-            seed: p.state === 4 ? 0.18 : 0.30, // dark charcoal smoke
+            maxAge: 0.7 + Math.random() * 0.35,
+            sizeStart: 3.2,
+            sizeEnd: 9.2,
+            seed: 0.36, // medium-dark grey smoke
+          });
+        }
+      }
+
+      // 3 HITS (state === 4): COMPLETELY ENGULFED IN FIRE & CRASHING!
+      if (p.state === 4) {
+        // 3 emitters across the entire airframe: engine nose, cockpit/wings, and tail
+        const offsets = [6.0, 0.0, -5.5];
+        for (const off of offsets) {
+          if (Math.random() < dt * 52) {
+            const ex = px + dirX * off + (Math.random() - 0.5) * 3.8;
+            const ey = py + dirY * off + (Math.random() - 0.5) * 3.8;
+            this.particles.push({
+              kind: 'flame',
+              wx: ex,
+              wy: ey,
+              vx: -dirX * (22 + Math.random() * 16) + (Math.random() - 0.5) * 12,
+              vy: -dirY * (22 + Math.random() * 16) - 14 + (Math.random() - 0.5) * 10,
+              age: 0,
+              maxAge: 0.28 + Math.random() * 0.20,
+              sizeStart: 5.2 + Math.random() * 2.6,
+              sizeEnd: 1.2,
+              seed: Math.random(),
+            });
+          }
+        }
+
+        // Dense billowing black smoke column trailing the blazing falling wreck
+        if (Math.random() < dt * 65) {
+          this.particles.push({
+            kind: 'smoke',
+            wx: px - dirX * 3 + (Math.random() - 0.5) * 5.0,
+            wy: py - dirY * 3 + (Math.random() - 0.5) * 5.0,
+            vx: -dirX * 12 + (Math.random() - 0.5) * 10,
+            vy: -dirY * 12 - 15 + (Math.random() - 0.5) * 8,
+            age: 0,
+            maxAge: 0.85 + Math.random() * 0.45,
+            sizeStart: 4.8,
+            sizeEnd: 15.8,
+            seed: 0.14, // thick soot black smoke
           });
         }
 
-        // Tiny wind-swept glowing embers
-        if (Math.random() < dt * 28 * intensity) {
+        // Showering embers
+        if (Math.random() < dt * 55) {
           this.particles.push({
             kind: 'ember',
-            wx: engX + (Math.random() - 0.5) * 3,
-            wy: engY + (Math.random() - 0.5) * 3,
-            vx: -dirX * 28 + (Math.random() - 0.5) * 22,
-            vy: -dirY * 24 - 6 + (Math.random() - 0.5) * 22,
+            wx: px + (Math.random() - 0.5) * 7,
+            wy: py + (Math.random() - 0.5) * 7,
+            vx: -dirX * 26 + (Math.random() - 0.5) * 30,
+            vy: -dirY * 22 - 10 + (Math.random() - 0.5) * 28,
             age: 0,
-            maxAge: 0.32 + Math.random() * 0.25,
-            sizeStart: 1.3,
+            maxAge: 0.35 + Math.random() * 0.28,
+            sizeStart: 1.5,
             sizeEnd: 0.4,
             seed: Math.random(),
           });
@@ -361,7 +425,7 @@ export class GameRenderer {
       }
     }
 
-    // Advance crash sites on the ground (burning smoldering wreck!)
+    // Advance smoldering ground crash sites
     for (let i = this.crashSites.length - 1; i >= 0; i--) {
       const cs = this.crashSites[i];
       cs.age += dt;
@@ -370,32 +434,32 @@ export class GameRenderer {
         continue;
       }
       const lifeLeft = 1 - cs.age / cs.maxAge;
-      if (this.graphicsStyle === 'hd' && Math.random() < dt * 42 * lifeLeft) {
+      if (this.graphicsStyle === 'hd' && Math.random() < dt * 48 * lifeLeft) {
         this.particles.push({
           kind: 'ground_fire',
-          wx: cs.wx + (Math.random() - 0.5) * 11,
+          wx: cs.wx + (Math.random() - 0.5) * 12,
           wy: cs.wy - 1 + (Math.random() - 0.5) * 2,
           vx: (Math.random() - 0.5) * 10,
-          vy: -18 - Math.random() * 18,
+          vy: -20 - Math.random() * 18,
           age: 0,
-          maxAge: 0.28 + Math.random() * 0.22,
-          sizeStart: 5.0 * Math.max(0.45, lifeLeft),
-          sizeEnd: 1.1,
+          maxAge: 0.28 + Math.random() * 0.24,
+          sizeStart: 5.4 * Math.max(0.45, lifeLeft),
+          sizeEnd: 1.2,
           seed: Math.random(),
         });
       }
-      if (this.graphicsStyle === 'hd' && Math.random() < dt * 26 * lifeLeft) {
+      if (this.graphicsStyle === 'hd' && Math.random() < dt * 28 * lifeLeft) {
         this.particles.push({
           kind: 'smoke',
-          wx: cs.wx + (Math.random() - 0.5) * 10,
+          wx: cs.wx + (Math.random() - 0.5) * 11,
           wy: cs.wy - 4,
           vx: (Math.random() - 0.5) * 9,
-          vy: -16 - Math.random() * 12,
+          vy: -17 - Math.random() * 12,
           age: 0,
-          maxAge: 0.9 + Math.random() * 0.4,
-          sizeStart: 4.5,
-          sizeEnd: 14.0,
-          seed: 0.22,
+          maxAge: 0.95 + Math.random() * 0.4,
+          sizeStart: 4.8,
+          sizeEnd: 14.5,
+          seed: 0.2,
         });
       }
     }
@@ -412,7 +476,7 @@ export class GameRenderer {
       pt.wy += pt.vy * dt;
       if (pt.kind === 'smoke') {
         pt.vx *= 0.96;
-        pt.vy -= 4 * dt; // warm buoyancy
+        pt.vy -= 4.5 * dt;
       } else if (pt.kind === 'ember') {
         pt.vy += 28 * dt;
       }
@@ -425,38 +489,37 @@ export class GameRenderer {
       wy,
       orientation,
       age: 0,
-      maxAge: 1.75,
+      maxAge: 1.9,
     });
     if (this.graphicsStyle !== 'hd') return;
 
-    // Immediate low-slung ground impact fire & billowing dark smoke burst (rising upward from the ground, not a mid-air orb!)
-    for (let i = 0; i < 18; i++) {
-      const spread = (Math.random() - 0.5) * 38;
+    for (let i = 0; i < 22; i++) {
+      const spread = (Math.random() - 0.5) * 42;
       this.particles.push({
         kind: 'ground_fire',
-        wx: wx + (Math.random() - 0.5) * 10,
+        wx: wx + (Math.random() - 0.5) * 11,
         wy: wy - Math.random() * 3,
         vx: spread,
-        vy: -14 - Math.random() * 36,
+        vy: -15 - Math.random() * 38,
         age: 0,
-        maxAge: 0.26 + Math.random() * 0.24,
-        sizeStart: 5.5 + Math.random() * 3.5,
-        sizeEnd: 1.2,
+        maxAge: 0.28 + Math.random() * 0.26,
+        sizeStart: 5.8 + Math.random() * 3.6,
+        sizeEnd: 1.3,
         seed: Math.random(),
       });
     }
-    for (let i = 0; i < 14; i++) {
+    for (let i = 0; i < 16; i++) {
       this.particles.push({
         kind: 'smoke',
         wx: wx + (Math.random() - 0.5) * 14,
         wy: wy - 2 - Math.random() * 4,
-        vx: (Math.random() - 0.5) * 28,
-        vy: -12 - Math.random() * 26,
+        vx: (Math.random() - 0.5) * 30,
+        vy: -14 - Math.random() * 28,
         age: 0,
-        maxAge: 0.7 + Math.random() * 0.55,
-        sizeStart: 5.0,
-        sizeEnd: 15.5,
-        seed: 0.2 + Math.random() * 0.18,
+        maxAge: 0.75 + Math.random() * 0.55,
+        sizeStart: 5.2,
+        sizeEnd: 16.5,
+        seed: 0.18 + Math.random() * 0.16,
       });
     }
   }
@@ -466,11 +529,20 @@ export class GameRenderer {
     const ctx = this.ctx;
     ctx.save();
     for (const pt of this.particles) {
+      if (pt.kind === 'vortex') {
+        const t = pt.age / pt.maxAge;
+        const r = lerp(pt.sizeStart, pt.sizeEnd, t) * SCALE;
+        ctx.fillStyle = `rgba(255, 255, 255, ${((1 - t) * 0.28).toFixed(3)})`;
+        ctx.beginPath();
+        ctx.arc(pt.wx * SCALE, pt.wy * SCALE, r, 0, Math.PI * 2);
+        ctx.fill();
+        continue;
+      }
       if (pt.kind !== 'smoke') continue;
       const t = pt.age / pt.maxAge;
       const r = lerp(pt.sizeStart, pt.sizeEnd, t) * SCALE;
-      const alpha = (1 - t) * (1 - t) * (pt.seed < 0.35 ? 0.62 : 0.44);
-      const shade = Math.round(lerp(42, 205, pt.seed));
+      const alpha = (1 - t) * (1 - t) * (pt.seed < 0.35 ? 0.65 : 0.44);
+      const shade = Math.round(lerp(36, 208, pt.seed));
       ctx.fillStyle = `rgba(${shade}, ${shade + 4}, ${shade + 10}, ${alpha.toFixed(3)})`;
       ctx.beginPath();
       ctx.arc(pt.wx * SCALE, pt.wy * SCALE, r, 0, Math.PI * 2);
@@ -479,11 +551,55 @@ export class GameRenderer {
     ctx.restore();
   }
 
+  /** 2.5D Altitude-Scaled Ground Shadows under Barn, Planes & Pilots */
+  private render25DGroundShadows(world: WorldSnapshot, interp: number): void {
+    if (this.graphicsStyle !== 'hd') return;
+    const ctx = this.ctx;
+    ctx.save();
+
+    // Soft grounded shadow under the Red Barn base
+    ctx.fillStyle = 'rgba(14, 34, 16, 0.36)';
+    ctx.beginPath();
+    ctx.ellipse((BARN_X + 17.5) * SCALE, 190.5 * SCALE, 19.5 * SCALE, 3.2 * SCALE, 0, 0, Math.PI * 2);
+    ctx.fill();
+
+    for (const p of world.planes) {
+      if (!p.active) continue;
+      if (p.state === 0 || p.state === 1 || p.state === 4) {
+        const px = lerpWrapX(p.prevX, p.x, interp);
+        const py = lerp(p.prevY, p.y, interp);
+        const altFrac = Math.max(0, Math.min(1, (186 - py) / 175));
+        const rx = lerp(14.5, 6.5, altFrac) * SCALE;
+        const ry = lerp(2.5, 1.2, altFrac) * SCALE;
+        const alpha = lerp(0.42, 0.08, altFrac);
+        // Slight directional offset (+X) matching upper-left sunlight
+        const sx = (px + altFrac * 10) * SCALE;
+        ctx.fillStyle = `rgba(12, 30, 14, ${alpha.toFixed(3)})`;
+        ctx.beginPath();
+        ctx.ellipse(sx, 190.5 * SCALE, rx, ry, 0, 0, Math.PI * 2);
+        ctx.fill();
+      }
+      if (p.pilotState === 1 || p.pilotState === 2 || p.pilotState === 4 || p.pilotState === 5) {
+        const pilotX = lerpWrapX(p.prevPilotX, p.pilotFpX >> 6, interp);
+        const pilotY = lerp(p.prevPilotY, p.pilotFpY >> 6, interp);
+        const altFrac = Math.max(0, Math.min(1, (186 - pilotY) / 175));
+        const rx = lerp(5.2, 3.0, altFrac) * SCALE;
+        const ry = lerp(1.5, 0.8, altFrac) * SCALE;
+        const alpha = lerp(0.45, 0.1, altFrac);
+        ctx.fillStyle = `rgba(12, 30, 14, ${alpha.toFixed(3)})`;
+        ctx.beginPath();
+        ctx.ellipse((pilotX + altFrac * 6) * SCALE, 190.5 * SCALE, rx, ry, 0, 0, Math.PI * 2);
+        ctx.fill();
+      }
+    }
+    ctx.restore();
+  }
+
   private renderCrashWrecksAndFlames(): void {
     if (this.graphicsStyle !== 'hd') return;
     const ctx = this.ctx;
 
-    // 1. Smoldering crumpled fuselage/wing wreckage sitting on the ground at crash sites!
+    // 1. Smoldering crumpled wreckage resting on the turf
     for (const cs of this.crashSites) {
       const fade = Math.min(1, (1 - cs.age / cs.maxAge) * 2.2);
       const cx = cs.wx * SCALE;
@@ -491,13 +607,11 @@ export class GameRenderer {
       ctx.save();
       ctx.globalAlpha = fade;
 
-      // Scorch mark on turf
-      ctx.fillStyle = 'rgba(20, 16, 12, 0.55)';
+      ctx.fillStyle = 'rgba(20, 16, 12, 0.58)';
       ctx.beginPath();
-      ctx.ellipse(cx, cy + 4, 15 * SCALE, 2.4 * SCALE, 0, 0, Math.PI * 2);
+      ctx.ellipse(cx, cy + 4, 15.5 * SCALE, 2.5 * SCALE, 0, 0, Math.PI * 2);
       ctx.fill();
 
-      // Broken tilted biplane fuselage & wing wreck resting on ground
       const bodyColor = cs.orientation === 3 ? '#1D4ED8' : '#B91C1C';
       const wingColor = cs.orientation === 3 ? '#0284C7' : '#D97706';
 
@@ -512,7 +626,6 @@ export class GameRenderer {
       ctx.fill();
       ctx.stroke();
 
-      // Snapped tilted upper wing
       ctx.rotate(cs.orientation === 3 ? -0.55 : 0.55);
       ctx.fillStyle = wingColor;
       ctx.beginPath();
@@ -524,7 +637,7 @@ export class GameRenderer {
       ctx.restore();
     }
 
-    // 2. Licking flame tongues & glowing embers (additive-style layered fire palette!)
+    // 2. Layered licking flame tongues & glowing embers
     ctx.save();
     for (const pt of this.particles) {
       if (pt.kind !== 'flame' && pt.kind !== 'ground_fire' && pt.kind !== 'ember') continue;
@@ -542,8 +655,7 @@ export class GameRenderer {
         continue;
       }
 
-      const r = Math.max(2, lerp(pt.sizeStart, pt.sizeEnd, t) * SCALE);
-      // Flame cools from white-lemon -> bright golden yellow -> rich orange -> deep red tip
+      const r = Math.max(1.8, lerp(pt.sizeStart, pt.sizeEnd, t) * SCALE);
       let color: string;
       if (t < 0.22) color = '#FFF9C4';
       else if (t < 0.48) color = '#FACC15';
@@ -553,15 +665,14 @@ export class GameRenderer {
       ctx.globalAlpha = Math.min(1, (1 - t) * 1.25);
       ctx.fillStyle = color;
       ctx.beginPath();
-      // Teardrop/licking flame wobble
       const wobble = Math.sin(pt.seed * 20 + pt.age * 38) * r * 0.22;
       ctx.arc(x + wobble, y, r, 0, Math.PI * 2);
       ctx.fill();
 
-      if (t < 0.5) {
+      if (t < 0.48) {
         ctx.fillStyle = '#FEFCE8';
         ctx.beginPath();
-        ctx.arc(x + wobble * 0.5, y + r * 0.12, r * 0.44, 0, Math.PI * 2);
+        ctx.arc(x + wobble * 0.5, y + r * 0.1, r * 0.42, 0, Math.PI * 2);
         ctx.fill();
       }
     }
@@ -572,6 +683,15 @@ export class GameRenderer {
     const ctx = this.ctx;
     if (this.graphicsStyle === 'hd') {
       ctx.drawImage(this.assets.remaster.background, 0, 0, ARENA_WIDTH * SCALE, ARENA_HEIGHT * SCALE);
+      // Subtle warm directional sunlight atmospheric sheen from upper-left for 2.5D depth
+      const sunGrad = ctx.createRadialGradient(
+        180, 90, 20,
+        240, 160, 760
+      );
+      sunGrad.addColorStop(0, 'rgba(255, 250, 220, 0.14)');
+      sunGrad.addColorStop(1, 'rgba(255, 250, 220, 0)');
+      ctx.fillStyle = sunGrad;
+      ctx.fillRect(0, 0, ARENA_WIDTH * SCALE, ARENA_HEIGHT * SCALE);
     } else {
       ctx.fillStyle = SKY_COLOR;
       ctx.fillRect(0, 0, ARENA_WIDTH * SCALE, ARENA_HEIGHT * SCALE);
@@ -648,7 +768,7 @@ export class GameRenderer {
     let shakeX = 0;
     let shakeY = 0;
     if (this.shakeTimer > 0 && this.graphicsStyle === 'hd') {
-      const decay = this.shakeTimer / 0.24;
+      const decay = this.shakeTimer / 0.26;
       shakeX = (Math.random() - 0.5) * 2 * this.shakeMagnitude * decay;
       shakeY = (Math.random() - 0.5) * 2 * this.shakeMagnitude * decay;
     }
@@ -663,16 +783,19 @@ export class GameRenderer {
     // 1. Panorama / Tiles
     this.renderStageBackground();
 
-    // 2. Zeppelin & Live 2-Digit Scoreboard
+    // 2. 2.5D Dynamic Altitude Ground Shadows on runway grass!
+    this.render25DGroundShadows(world, interp);
+
+    // 3. Zeppelin & Live 2-Digit Scoreboard
     const zepX = (world.zeppelinFpX + 16 * interp) / 64;
     const zep = this.getSprite(57);
     this.drawImg(zep.img, zep.scale, zepX, world.zeppelinY, 'tl');
     this.renderZeppelinBoard(zepX, world.zeppelinY, world.planes[0].score, world.planes[1].score);
 
-    // 3. Soft 60fps Smoke Layer behind planes
+    // 4. Soft 60fps Smoke & Wingtip Vortex Layer behind planes
     this.renderVfxSmokeLayer();
 
-    // 4. Central Barn (behind ground crash fire & planes passing in front)
+    // 5. Central Barn
     const barn = this.getSprite(1);
     if (this.graphicsStyle === 'hd') {
       this.drawImg(barn.img, barn.scale, BARN_X + 17.5, 190, 'bc');
@@ -680,24 +803,27 @@ export class GameRenderer {
       this.drawImg(barn.img, barn.scale, BARN_X, BARN_Y, 'tl');
     }
 
-    // 5. Planes, Pilots & Tracer Bullets
+    // 6. Planes, Natural Pendulum Pilots & Tracer Bullets
     for (let idx = 1; idx >= 0; idx--) {
       const p = world.planes[idx];
       if (!p.active) continue;
       this.renderPlaneAndPilot(p, interp);
     }
 
-    // 6. Ground Crash Wrecks & Dynamic 60fps Licking Flames!
+    // 7. Ground Crash Wrecks & Dynamic 60fps Licking Flames!
     this.renderCrashWrecksAndFlames();
 
-    // 7. Foreground Cover Clouds
+    // 8. Foreground Cover Clouds (with subtle 2.5D volumetric translucency)
     const cloudImg = this.graphicsStyle === 'hd' ? this.assets.remaster.cloud : this.assets.retro.cloud;
     const cloudScale = this.graphicsStyle === 'hd' ? 1 : SCALE;
+    ctx.save();
+    if (this.graphicsStyle === 'hd') ctx.globalAlpha = 0.94;
     for (const c of world.clouds) {
       this.drawImg(cloudImg, cloudScale, c.x, c.y, 'center');
     }
+    ctx.restore();
 
-    // 8. Bouncing Mechanical Wreckage Debris
+    // 9. Bouncing Mechanical Wreckage Debris
     for (const sp of world.sparks) {
       if (sp.fpX === -1) continue;
       const sx = sp.fpX >> 5;
@@ -708,7 +834,7 @@ export class GameRenderer {
 
     ctx.restore();
 
-    // 9. Follow-Cam HUD
+    // 10. Follow-Cam HUD
     if (this.cameraStyle === 'follow') {
       const radarW = (viewW * viewW) / 255;
       const radarX = (camX * (viewW - radarW)) / (255 - viewW);
@@ -745,7 +871,7 @@ export class GameRenderer {
       }
     }
 
-    // 10. Center Score Flash ("0 - 0")
+    // 11. Center Score Flash ("0 - 0")
     if (world.scoreFlashTimer > 0) {
       const scoreText = `${world.planes[0].score} - ${world.planes[1].score}`;
       if (this.graphicsStyle === 'hd') {
@@ -764,7 +890,7 @@ export class GameRenderer {
       }
     }
 
-    // 11. Speech-Bubble Character Taunt
+    // 12. Speech-Bubble Character Taunt
     if (world.taunt) {
       this.renderTauntBubble(world.taunt.portraitIdx, world.taunt.orientation, world.taunt.text, viewW);
     }
@@ -814,6 +940,7 @@ export class GameRenderer {
 
   private renderPlaneAndPilot(p: PlaneEntity, interp: number): void {
     const ctx = this.ctx;
+    const now = performance.now();
     const px = lerpWrapX(p.prevX, p.x, interp);
     const py = lerp(p.prevY, p.y, interp);
 
@@ -874,7 +1001,7 @@ export class GameRenderer {
       }
     }
 
-    // Retro-mode sprite smoke fallback (HD uses smooth 60fps particle smoke & fire!)
+    // Retro-mode sprite smoke fallback
     if (this.graphicsStyle === 'retro' && ((p.state < 2 && p.damage > 0) || p.state === 4)) {
       for (const sm of p.smoke) {
         if (sm.x === -1) continue;
@@ -883,13 +1010,62 @@ export class GameRenderer {
       }
     }
 
-    // Plane body: drawn during takeoff (0), flight (1), AND crippled fiery nosedive (4)!
+    // Plane body: takeoff (0), flight (1), AND crippled blazing nosedive (4)
     if (p.state === 0 || p.state === 1 || p.state === 4) {
       const spriteIdx = p.orientation === 3 ? p.frame + 16 : p.frame;
       const pl = this.getPlane(spriteIdx);
-      this.drawWrapped(pl.img, pl.scale, px, py, 'center');
 
-      // Subtle crisp muzzle flash glint right at propeller gun when firing!
+      // Warm radial firelight aura around a completely engulfed 3-hit plane!
+      if (this.graphicsStyle === 'hd' && p.state === 4) {
+        ctx.save();
+        const fGrad = ctx.createRadialGradient(px * SCALE, py * SCALE, 8, px * SCALE, py * SCALE, 18 * SCALE);
+        fGrad.addColorStop(0, 'rgba(255, 160, 20, 0.42)');
+        fGrad.addColorStop(1, 'rgba(255, 80, 0, 0)');
+        ctx.fillStyle = fGrad;
+        ctx.beginPath();
+        ctx.arc(px * SCALE, py * SCALE, 18 * SCALE, 0, Math.PI * 2);
+        ctx.fill();
+        ctx.restore();
+      }
+
+      if (this.graphicsStyle === 'hd') {
+        const bank = this.bankAmount[p.index];
+        const drawPlaneAt = (wx: number) => {
+          ctx.save();
+          ctx.translate(wx * SCALE, py * SCALE);
+          // Subtle 3D roll/bank foreshortening when turning + slight shudder when plunging in flames
+          const shudder = p.state === 4 ? Math.sin(now * 0.06) * 0.08 : 0;
+          if (shudder !== 0) ctx.rotate(shudder);
+          if (bank > 0.01) {
+            ctx.scale(1, 1 - bank * 0.12);
+          }
+          const w = pl.img.width * pl.scale;
+          const h = pl.img.height * pl.scale;
+          ctx.drawImage(pl.img, -w / 2, -h / 2, w, h);
+
+          // Animated 60fps translucent spinning propeller glint at nose spinner
+          if (p.speed > 20 && p.state !== 4) {
+            const rad = (p.angle * Math.PI) / 180;
+            const pulse = 0.55 + 0.45 * Math.abs(Math.sin(now * 0.045 + p.index));
+            ctx.save();
+            ctx.rotate(rad);
+            ctx.fillStyle = `rgba(235, 248, 255, ${(0.28 * pulse).toFixed(3)})`;
+            ctx.beginPath();
+            ctx.ellipse(0, -10.5 * SCALE, 1.4 * SCALE, 4.5 * SCALE * pulse, 0, 0, Math.PI * 2);
+            ctx.fill();
+            ctx.restore();
+          }
+          ctx.restore();
+        };
+
+        drawPlaneAt(px);
+        if (px < 26) drawPlaneAt(px + ARENA_WIDTH);
+        else if (px > ARENA_WIDTH - 26) drawPlaneAt(px - ARENA_WIDTH);
+      } else {
+        this.drawWrapped(pl.img, pl.scale, px, py, 'center');
+      }
+
+      // Crisp muzzle flash glint right at propeller gun when firing
       if (this.graphicsStyle === 'hd' && p.fireCd >= 9 && p.state === 1) {
         const mx = (px + (fpSin(p.angle) * 12) / 128) * SCALE;
         const my = (py - (fpCos(p.angle) * 12) / 128) * SCALE;
@@ -915,35 +1091,142 @@ export class GameRenderer {
       this.drawWrapped(fireSp.img, fireSp.scale, px, py, 'center');
     }
 
-    // Ejected pilot & parachute
+    // Ejected pilot & natural pendulum parachute!
     if (p.pilotState !== 0) {
       const pilotX = lerpWrapX(p.prevPilotX, p.pilotFpX >> 6, interp);
       const pilotY = lerp(p.prevPilotY, p.pilotFpY >> 6, interp);
 
-      if (p.pilotState === 2) {
-        const chuteSp = this.getSprite(27 + p.chuteTilt);
-        const chuteOffsetY = this.graphicsStyle === 'hd' ? 13 : 10;
-        this.drawWrapped(chuteSp.img, chuteSp.scale, pilotX, pilotY - chuteOffsetY, 'center');
-      }
-      if (p.pilotState === 1 || p.pilotState === 2 || p.pilotState === 4 || p.pilotState === 5) {
-        const pilSp = this.getSprite(21 + Math.min(5, p.pilotFrame));
-        this.drawWrapped(pilSp.img, pilSp.scale, pilotX, pilotY, 'center');
-        if (this.graphicsStyle === 'hd') {
-          ctx.save();
-          ctx.fillStyle = p.orientation === 3 ? '#00E5FF' : '#FF3B30';
-          ctx.strokeStyle = '#0B192C';
-          ctx.lineWidth = 2;
-          ctx.beginPath();
-          ctx.arc(pilotX * SCALE, (pilotY - (p.pilotState === 2 ? 24 : 9)) * SCALE, 6, 0, Math.PI * 2);
-          ctx.fill();
-          ctx.stroke();
-          ctx.restore();
+      if (this.graphicsStyle === 'hd') {
+        const drawHdPilotAt = (wx: number) => {
+          if (p.pilotState === 2) {
+            // Natural physical pendulum swing: canopy + harness + dangling pilot pivot around canopy apex!
+            const swing = this.chuteSwing[p.index];
+            const pivotX = wx * SCALE;
+            const pivotY = (pilotY - 21) * SCALE;
+            const chuteSp = this.getSprite(28); // centered canopy rotated smoothly by swing!
+            const hangPilot = this.getSprite(21);
+
+            ctx.save();
+            ctx.translate(pivotX, pivotY);
+            ctx.rotate(swing);
+            ctx.drawImage(
+              chuteSp.img,
+              -chuteSp.img.width / 2,
+              -chuteSp.img.height * 0.15,
+              chuteSp.img.width,
+              chuteSp.img.height
+            );
+            // Thin riser straps linking canopy harness ring directly to pilot's raised hands
+            ctx.strokeStyle = '#1E293B';
+            ctx.lineWidth = 2;
+            ctx.beginPath();
+            ctx.moveTo(0, chuteSp.img.height * 0.72);
+            ctx.lineTo(-10, 14.5 * SCALE - 16);
+            ctx.moveTo(0, chuteSp.img.height * 0.72);
+            ctx.lineTo(10, 14.5 * SCALE - 16);
+            ctx.stroke();
+            // Dangling pilot below harness with subtle secondary sway
+            ctx.translate(0, 16.5 * SCALE);
+            ctx.rotate(swing * 0.22);
+            ctx.drawImage(
+              hangPilot.img,
+              -hangPilot.img.width / 2,
+              -hangPilot.img.height / 2,
+              hangPilot.img.width,
+              hangPilot.img.height
+            );
+            ctx.restore();
+
+            this.drawPilotTeamDot(wx, pilotY - 25, p.orientation);
+          } else if (p.pilotState === 1 || p.pilotState === 5) {
+            // Freefall / shot-out chute tumbling naturally through the air!
+            const fallSp = this.getSprite(22);
+            const spin = p.pilotState === 5
+              ? (now * 0.012) * (p.orientation === 3 ? 1 : -1)
+              : Math.sin(now * 0.01) * 0.42;
+            ctx.save();
+            ctx.translate(wx * SCALE, pilotY * SCALE);
+            ctx.rotate(spin);
+            ctx.drawImage(
+              fallSp.img,
+              -fallSp.img.width / 2,
+              -fallSp.img.height / 2,
+              fallSp.img.width,
+              fallSp.img.height
+            );
+            ctx.restore();
+            this.drawPilotTeamDot(wx, pilotY - 10, p.orientation);
+          } else if (p.pilotState === 4) {
+            // Sprinting across grass toward barn with natural stride bob & forward lean
+            const runSp = this.getSprite(21 + Math.min(5, Math.max(2, p.pilotFrame)));
+            const bob = -Math.abs(Math.sin(now * 0.018)) * 2.0;
+            const lean = p.pilotFrame >= 4 ? 0.1 : -0.1;
+            ctx.save();
+            ctx.translate(wx * SCALE, (pilotY + bob) * SCALE);
+            ctx.rotate(lean);
+            ctx.drawImage(
+              runSp.img,
+              -runSp.img.width / 2,
+              -runSp.img.height / 2,
+              runSp.img.width,
+              runSp.img.height
+            );
+            ctx.restore();
+            this.drawPilotTeamDot(wx, pilotY - 10, p.orientation);
+          } else if (p.pilotState === 3) {
+            // Ascending angel with soft golden aura & gentle float bob
+            const angSp = this.getSprite(17 + Math.min(3, p.pilotFrame));
+            const floatX = Math.sin(now * 0.008) * 1.8;
+            ctx.save();
+            const gGrad = ctx.createRadialGradient(
+              (wx + floatX) * SCALE, pilotY * SCALE, 4,
+              (wx + floatX) * SCALE, pilotY * SCALE, 9 * SCALE
+            );
+            gGrad.addColorStop(0, 'rgba(254, 249, 195, 0.5)');
+            gGrad.addColorStop(1, 'rgba(254, 249, 195, 0)');
+            ctx.fillStyle = gGrad;
+            ctx.beginPath();
+            ctx.arc((wx + floatX) * SCALE, pilotY * SCALE, 9 * SCALE, 0, Math.PI * 2);
+            ctx.fill();
+            ctx.drawImage(
+              angSp.img,
+              (wx + floatX) * SCALE - angSp.img.width / 2,
+              pilotY * SCALE - angSp.img.height / 2
+            );
+            ctx.restore();
+          }
+        };
+
+        drawHdPilotAt(pilotX);
+        if (pilotX < 26) drawHdPilotAt(pilotX + ARENA_WIDTH);
+        else if (pilotX > ARENA_WIDTH - 26) drawHdPilotAt(pilotX - ARENA_WIDTH);
+      } else {
+        if (p.pilotState === 2) {
+          const chuteSp = this.getSprite(27 + p.chuteTilt);
+          this.drawWrapped(chuteSp.img, chuteSp.scale, pilotX, pilotY - 10, 'center');
         }
-      } else if (p.pilotState === 3) {
-        const angSp = this.getSprite(17 + Math.min(3, p.pilotFrame));
-        this.drawWrapped(angSp.img, angSp.scale, pilotX, pilotY, 'center');
+        if (p.pilotState === 1 || p.pilotState === 2 || p.pilotState === 4 || p.pilotState === 5) {
+          const pilSp = this.getSprite(21 + Math.min(5, p.pilotFrame));
+          this.drawWrapped(pilSp.img, pilSp.scale, pilotX, pilotY, 'center');
+        } else if (p.pilotState === 3) {
+          const angSp = this.getSprite(17 + Math.min(3, p.pilotFrame));
+          this.drawWrapped(angSp.img, angSp.scale, pilotX, pilotY, 'center');
+        }
       }
     }
+  }
+
+  private drawPilotTeamDot(wx: number, wy: number, orientation: 2 | 3): void {
+    const ctx = this.ctx;
+    ctx.save();
+    ctx.fillStyle = orientation === 3 ? '#00E5FF' : '#FF3B30';
+    ctx.strokeStyle = '#0B192C';
+    ctx.lineWidth = 2;
+    ctx.beginPath();
+    ctx.arc(wx * SCALE, wy * SCALE, 5.5, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.stroke();
+    ctx.restore();
   }
 
   private renderTauntBubble(
@@ -1102,13 +1385,12 @@ export class GameRenderer {
       this.drawImg(c64.img, c64.scale, loseBannerX, 102 + jitter + Math.max(0, loseSinkY), 'rc');
       this.drawImg(loseMini.img, loseMini.scale, loseBannerX - 24, 100 + jitter + Math.max(0, loseSinkY), 'rc');
 
-      // Licking animated flames on the defeated portrait cloud!
       if (this.graphicsStyle === 'hd') {
         const fx = (loseBannerX - 34) * SCALE;
         const fy = (98 + Math.max(0, loseSinkY)) * SCALE;
         for (let k = 0; k < 5; k++) {
           const wob = Math.sin(t * 0.3 + k * 1.7) * 16;
-          const r = (18 + (k % 3) * 7);
+          const r = 18 + (k % 3) * 7;
           ctx.fillStyle = k % 2 === 0 ? '#F97316' : '#FACC15';
           ctx.beginPath();
           ctx.arc(fx + (k - 2) * 32 + wob * 0.3, fy - Math.abs(wob) * 0.6, r, 0, Math.PI * 2);
