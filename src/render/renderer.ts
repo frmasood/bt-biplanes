@@ -1,4 +1,4 @@
-import { ARENA_HEIGHT, ARENA_WIDTH, BARN_X, BARN_Y, bearingDeg } from '../engine/math';
+import { ARENA_HEIGHT, ARENA_WIDTH, BARN_X, BARN_Y, bearingDeg, fpCos, fpSin } from '../engine/math';
 import type { PlaneEntity, WorldSnapshot } from '../engine/types';
 import type { BitmapFontMeta, LoadedAssets } from './assets';
 
@@ -462,34 +462,57 @@ export class GameRenderer {
       this.drawImg(dirt.img, dirt.scale, p.dirtHitX, p.dirtHitY, 'bc');
     }
 
-    // Bullets
+    // Bullets — sleek directional WWI metallic tracer rounds aligned to velocity angle (no fireballs!)
     for (const b of p.bullets) {
       if (b.y === 255) continue;
-      const bx = b.x * SCALE;
-      const by = b.y * SCALE;
+      const bx = (b.x + 1.5) * SCALE;
+      const by = (b.y + 1.5) * SCALE;
       if (this.graphicsStyle === 'hd') {
+        const rad = (b.angle * Math.PI) / 180; // 0 deg = Up (0, -1), 90 deg = Right (1, 0)
         ctx.save();
-        ctx.fillStyle = 'rgba(255, 111, 0, 0.38)';
+        ctx.translate(bx, by);
+        ctx.rotate(rad);
+
+        // Thin high-velocity air-wake tracer streak behind bullet (along +Y in rotated space)
+        const grad = ctx.createLinearGradient(0, 2, 0, 24);
+        grad.addColorStop(0, 'rgba(255, 252, 235, 0.72)');
+        grad.addColorStop(1, 'rgba(226, 232, 240, 0)');
+        ctx.strokeStyle = grad;
+        ctx.lineWidth = 2.4;
         ctx.beginPath();
-        ctx.arc(bx + 1.5 * SCALE, by + 1.5 * SCALE, 2.8 * SCALE, 0, Math.PI * 2);
-        ctx.fill();
-        ctx.fillStyle = '#FF5722';
-        ctx.strokeStyle = '#1A0A00';
-        ctx.lineWidth = 2;
+        ctx.moveTo(0, 2);
+        ctx.lineTo(0, 24);
+        ctx.stroke();
+
+        // Crisp pointed brass/steel rifle-caliber slug pointing toward -Y (flight direction)
+        ctx.fillStyle = '#EAB308';
+        ctx.strokeStyle = '#0F172A';
+        ctx.lineWidth = 1.8;
         ctx.beginPath();
-        ctx.roundRect(bx - 1, by - 1, 3 * SCALE + 2, 3 * SCALE + 2, 5);
+        ctx.moveTo(0, -8);      // sharp bullet nose
+        ctx.lineTo(2.4, -2);
+        ctx.lineTo(2.4, 5);
+        ctx.lineTo(-2.4, 5);
+        ctx.lineTo(-2.4, -2);
+        ctx.closePath();
         ctx.fill();
         ctx.stroke();
-        ctx.fillStyle = '#FFF59D';
+
+        // Bright metallic steel-tip highlight
+        ctx.fillStyle = '#FEF9C3';
         ctx.beginPath();
-        ctx.arc(bx + 1.5 * SCALE, by + 1.5 * SCALE, 0.85 * SCALE, 0, Math.PI * 2);
+        ctx.moveTo(0, -6.5);
+        ctx.lineTo(1.2, -1.5);
+        ctx.lineTo(-1.2, -1.5);
+        ctx.closePath();
         ctx.fill();
+
         ctx.restore();
       } else {
-        ctx.fillStyle = '#FF6600';
-        ctx.fillRect(bx, by, 3 * SCALE, 3 * SCALE);
-        ctx.fillStyle = '#FFFF00';
-        ctx.fillRect(bx + SCALE, by + SCALE, SCALE, SCALE);
+        ctx.fillStyle = '#334155';
+        ctx.fillRect(b.x * SCALE, b.y * SCALE, 3 * SCALE, 3 * SCALE);
+        ctx.fillStyle = '#F8FAFC';
+        ctx.fillRect((b.x + 1) * SCALE, (b.y + 1) * SCALE, SCALE, SCALE);
       }
     }
 
@@ -502,7 +525,7 @@ export class GameRenderer {
       }
     }
 
-    // Plane body or explosion
+    // Plane body or mechanical wreckage burst
     if (p.state === 0 || p.state === 1) {
       const spriteIdx = p.orientation === 3 ? p.frame + 16 : p.frame;
       const pl = this.getPlane(spriteIdx);
@@ -512,10 +535,12 @@ export class GameRenderer {
       this.drawWrapped(exSp.img, exSp.scale, p.x, p.y, 'center');
     }
 
-    // Burning flames on plane when at 2 hits
+    // Critical 2-hit dark oil-smoke sputter coming off the nose engine cowling (no fireballs!)
     if (p.state < 2 && p.damage === 2) {
-      const fireSp = this.getSprite(14 + (p.fireAnim % 3));
-      this.drawWrapped(fireSp.img, fireSp.scale, px, py, 'center');
+      const noseX = px + (fpSin(p.angle) * 6) / 128;
+      const noseY = py - (fpCos(p.angle) * 6) / 128;
+      const oilSmoke = this.getSprite(14 + (p.fireAnim % 3));
+      this.drawWrapped(oilSmoke.img, oilSmoke.scale, noseX, noseY, 'center');
     }
 
     // Ejected pilot & parachute

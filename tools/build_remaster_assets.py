@@ -103,6 +103,26 @@ def floodfill_white_cutout(im: Image.Image, tol: float = 48.0, trim: bool = True
     return out
 
 
+def cutout_with_enclosed_holes(im: Image.Image, tol: float = 22.0) -> Image.Image:
+    """
+    Flood-fills exterior white background AND punches out enclosed pure-white holes
+    (such as hollow smoke-ring centers, cogwheel centers, and gaps between wooden wing struts).
+    """
+    cut = floodfill_white_cutout(im, tol=tol, trim=True)
+    arr = np.array(cut, dtype=np.float32)
+    sat = arr[:, :, :3].max(axis=-1) - arr[:, :, :3].min(axis=-1)
+    holes = (arr[:, :, 0] > 246) & (arr[:, :, 1] > 246) & (arr[:, :, 2] > 246) & (sat < 7)
+    arr[holes, 3] = 0.0
+    pad_h = np.pad(holes, 1, mode="constant", constant_values=False)
+    adj = (pad_h[:-2, 1:-1] | pad_h[2:, 1:-1] | pad_h[1:-1, :-2] | pad_h[1:-1, 2:]) & (~holes) & (arr[:, :, 3] > 0)
+    lum = 0.299 * arr[:, :, 0] + 0.587 * arr[:, :, 1] + 0.114 * arr[:, :, 2]
+    fringe = adj & (lum > 215) & (sat < 18)
+    arr[fringe, 3] *= 0.4
+    out = Image.fromarray(np.clip(np.rint(arr), 0, 255).astype(np.uint8), mode="RGBA")
+    bb = out.getbbox()
+    return out.crop(bb) if bb else out
+
+
 def fit_on_canvas(im: Image.Image, target_w: int, target_h: int, fill_ratio: float = 0.90) -> Image.Image:
     """Fits a trimmed RGBA sprite centered inside (target_w, target_h) preserving aspect ratio."""
     max_w = max(1, int(round(target_w * fill_ratio)))
