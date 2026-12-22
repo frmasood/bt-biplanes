@@ -1,0 +1,279 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, viewport-fit=cover" />
+    <meta name="theme-color" content="#071a2c" />
+    <meta name="description" content="Open-source cross-platform HTML5 & serverless WebRTC P2P recreation of the 2004 J2ME classic Bluetooth Biplanes by Morpheme Ltd." />
+    <link rel="icon" type="image/png" href="./icon.png" />
+    <link rel="manifest" href="./manifest.webmanifest" />
+    <title>BT Biplanes — Serverless P2P &amp; 4x HD Open-Source Edition</title>
+  </head>
+  <body>
+    <div class="app-shell">
+      <!-- Top HUD & Quick Controls Bar -->
+      <header class="topbar">
+        <div class="brand">
+          <img src="./icon.png" alt="BT Biplanes icon" class="brand-icon" width="28" height="28" />
+          <div>
+            <span class="brand-title">BT BIPLANES</span>
+            <span class="brand-sub" id="modeBadge">1P vs AI</span>
+          </div>
+        </div>
+
+        <div class="hud-pills">
+          <span class="pill pill-blue" id="blueHud">Victoria: 0</span>
+          <span class="pill pill-vs">VS</span>
+          <span class="pill pill-red" id="redHud">Hans: 0</span>
+          <span class="pill pill-net" id="netHud" hidden>P2P • -- ms</span>
+        </div>
+
+        <nav class="toolbar" aria-label="Game controls">
+          <button type="button" class="btn btn-primary" command="show-modal" commandfor="menuDialog" id="openMenuBtn">
+            New Match / P2P
+          </button>
+          <button type="button" class="btn" id="gfxToggleBtn" title="Switch between 4x xBR HD Upscaled graphics and Original 2004 Pixels">
+            HD 4x
+          </button>
+          <button type="button" class="btn" id="camToggleBtn" title="Switch between Full 256x208 Arena and Classic 128x128 Nokia Follow-Cam">
+            Full Sky
+          </button>
+          <button type="button" class="btn" id="soundToggleBtn" title="Toggle retro MIDI &amp; sound effects">
+            Sound: On
+          </button>
+          <button type="button" class="btn" command="show-modal" commandfor="helpDialog">
+            Controls
+          </button>
+          <button type="button" class="btn" command="show-modal" commandfor="creditsDialog">
+            Credits
+          </button>
+        </nav>
+      </header>
+
+      <!-- Main Game Stage -->
+      <main class="stage-wrap" id="stageWrap">
+        <div class="canvas-frame">
+          <canvas id="gameCanvas" width="1024" height="832" aria-label="BT Biplanes dogfight arena"></canvas>
+
+          <!-- Connection / Match Banner Overlay -->
+          <div class="overlay-banner" id="statusOverlay" hidden>
+            <div class="overlay-card">
+              <div class="overlay-title" id="overlayTitle">Waiting for Opponent…</div>
+              <p class="overlay-desc" id="overlayDesc">Share your room code or invite link with a friend.</p>
+              <div class="overlay-code-row" id="overlayCodeRow" hidden>
+                <code class="room-code-chip" id="activeRoomCode">------</code>
+                <button type="button" class="btn btn-primary" id="copyLinkBtn">Copy Invite Link</button>
+              </div>
+              <div class="overlay-actions">
+                <button type="button" class="btn btn-primary" id="rematchBtn" hidden>Play Again</button>
+                <button type="button" class="btn" id="cancelWaitBtn">Back to Menu</button>
+              </div>
+            </div>
+          </div>
+        </div>
+
+        <!-- Mobile / Touchscreen Arcade Controls -->
+        <div class="touch-controls" id="touchControls" aria-label="Touch flight controls">
+          <div class="touch-cluster touch-left">
+            <button type="button" class="t-btn t-up" data-action="up" aria-label="Accelerate">▲<span>THRUST</span></button>
+            <div class="t-mid-row">
+              <button type="button" class="t-btn t-left" data-action="left" aria-label="Turn Counter-Clockwise">◀</button>
+              <button type="button" class="t-btn t-right" data-action="right" aria-label="Turn Clockwise">▶</button>
+            </div>
+            <button type="button" class="t-btn t-down" data-action="down" aria-label="Decelerate">▼<span>BRAKE</span></button>
+          </div>
+
+          <div class="touch-cluster touch-right">
+            <button type="button" class="t-btn t-eject" data-action="eject" aria-label="Bail Out or Open Parachute">🪂<span>EJECT</span></button>
+            <button type="button" class="t-btn t-fire" data-action="fire" aria-label="Fire Machine Gun">🔥<span>FIRE</span></button>
+          </div>
+        </div>
+      </main>
+    </div>
+
+    <!-- Main Match & Serverless P2P Lobby Dialog (Modern Web Guidance native <dialog closedby="any">) -->
+    <dialog id="menuDialog" closedby="any" aria-labelledby="menuDialogTitle">
+      <div class="modal-header">
+        <div>
+          <h1 id="menuDialogTitle">Bluetooth Biplanes — Open Sky Lobby</h1>
+          <p class="modal-subtitle">100% Serverless WebRTC P2P • Authentic 2004 Morpheme Physics • 4x xBR HD Upscaled</p>
+        </div>
+        <button type="button" class="btn-close" command="close" commandfor="menuDialog" aria-label="Close menu">✕</button>
+      </div>
+
+      <div class="modal-body">
+        <!-- Pilot & Callsign Selector -->
+        <section class="panel-card">
+          <div class="field-grid">
+            <label class="field">
+              <span>Your Callsign</span>
+              <input type="text" id="playerNameInput" maxlength="16" placeholder="Ace Pilot" value="Ace Pilot" />
+            </label>
+            <label class="field">
+              <span>Your Pilot</span>
+              <select id="bluePilotSelect">
+                <option value="0">Victoria</option>
+                <option value="1">Windy</option>
+                <option value="2">Arthur</option>
+                <option value="3">Balloon-Headed Boy</option>
+              </select>
+            </label>
+            <label class="field">
+              <span>Match Format</span>
+              <select id="winScoreSelect">
+                <option value="10" selected>Compete (First to 10)</option>
+                <option value="5">Quick Sortie (First to 5)</option>
+                <option value="0">Practice (Endless)</option>
+              </select>
+            </label>
+          </div>
+        </section>
+
+        <!-- Mode Columns: Serverless P2P vs Singleplayer / Hotseat -->
+        <div class="lobby-columns">
+          <!-- Column 1: Serverless P2P Internet Multiplayer -->
+          <section class="panel-card panel-highlight">
+            <div class="panel-head">
+              <h2>Internet P2P Dogfight (Zero Backend)</h2>
+              <span class="live-dot" id="lobbyStatusPill">Connecting to P2P swarm…</span>
+            </div>
+            <p class="panel-help">
+              Uses decentralized public Nostr relays &amp; WebTorrent trackers solely for encrypted WebRTC discovery—no central game server required.
+            </p>
+
+            <div class="p2p-actions">
+              <button type="button" class="btn btn-primary" id="hostPublicBtn">
+                Host Public Match
+              </button>
+              <button type="button" class="btn" id="hostPrivateBtn">
+                Host Private Code
+              </button>
+            </div>
+
+            <div class="join-code-row">
+              <input type="text" id="joinCodeInput" maxlength="10" placeholder="Enter Room Code (e.g. BARN42)" aria-label="Room code" />
+              <button type="button" class="btn btn-accent" id="joinCodeBtn">Join Code</button>
+            </div>
+
+            <div class="open-rooms-box">
+              <div class="open-rooms-header">
+                <span>Open Public Matches Discovered P2P</span>
+                <span class="peer-count" id="lobbyPeerCount">0 pilots online</span>
+              </div>
+              <ul class="room-list" id="publicRoomList">
+                <li class="room-empty">No public rooms broadcasting yet—click "Host Public Match" to appear here!</li>
+              </ul>
+            </div>
+          </section>
+
+          <!-- Column 2: 1P vs AI & 2P Local Hotseat -->
+          <section class="panel-card">
+            <h2>Singleplayer &amp; Local 2-Player</h2>
+            <p class="panel-help">
+              Battle the original 2004 computer aces with authentic AI &amp; speech-bubble taunts, or share one keyboard.
+            </p>
+
+            <label class="field">
+              <span>AI Opponent Difficulty</span>
+              <select id="aiSelect">
+                <option value="0">Arno (Easy)</option>
+                <option value="1" selected>Hans (Medium)</option>
+                <option value="2">FiFi (Hard)</option>
+                <option value="3">STINKOR (Expert)</option>
+              </select>
+            </label>
+
+            <div class="stack-btns">
+              <button type="button" class="btn btn-primary" id="startAiBtn" autofocus>
+                Fly 1P vs Computer AI
+              </button>
+              <button type="button" class="btn" id="startLocalBtn">
+                2P Local Hotseat (Same Keyboard)
+              </button>
+            </div>
+
+            <div class="mini-options">
+              <label class="check-row">
+                <input type="checkbox" id="tauntsCheck" checked />
+                <span>Show classic 2004 pilot taunts</span>
+              </label>
+              <label class="check-row">
+                <input type="checkbox" id="touchCheck" />
+                <span>Always show on-screen touch controls</span>
+              </label>
+            </div>
+          </section>
+        </div>
+      </div>
+    </dialog>
+
+    <!-- Controls & Rules Dialog -->
+    <dialog id="helpDialog" closedby="any" aria-labelledby="helpDialogTitle">
+      <div class="modal-header">
+        <h1 id="helpDialogTitle">Flight Manual &amp; Controls</h1>
+        <button type="button" class="btn-close" command="close" commandfor="helpDialog" aria-label="Close manual">✕</button>
+      </div>
+      <div class="modal-body">
+        <div class="lobby-columns">
+          <section class="panel-card">
+            <h2>Player 1 / Online / Solo</h2>
+            <ul class="key-list">
+              <li><kbd>W</kbd> or <kbd>↑</kbd> (Numpad <kbd>2</kbd>) — Accelerate / Takeoff</li>
+              <li><kbd>S</kbd> or <kbd>↓</kbd> (Numpad <kbd>8</kbd>) — Decelerate / Stall</li>
+              <li><kbd>A</kbd> / <kbd>D</kbd> or <kbd>←</kbd> / <kbd>→</kbd> — Pitch / Steer Chute / Run</li>
+              <li><kbd>Space</kbd> or <kbd>F</kbd> (Numpad <kbd>5</kbd>) — Fire Machine Gun</li>
+              <li><kbd>E</kbd> or <kbd>Shift</kbd> (<kbd>*</kbd>) — Bail Out! (Press again to open Parachute!)</li>
+            </ul>
+          </section>
+          <section class="panel-card">
+            <h2>2P Local Hotseat</h2>
+            <ul class="key-list">
+              <li><strong>Blue (Left):</strong> <kbd>W</kbd><kbd>A</kbd><kbd>S</kbd><kbd>D</kbd> + <kbd>Space</kbd> (Fire) + <kbd>E</kbd> (Eject/Chute)</li>
+              <li><strong>Red (Right):</strong> <kbd>↑</kbd><kbd>←</kbd><kbd>↓</kbd><kbd>→</kbd> + <kbd>Enter</kbd> (Fire) + <kbd>/</kbd> or <kbd>M</kbd> (Eject/Chute)</li>
+            </ul>
+            <p class="panel-help">
+              <strong>Rules of Engagement:</strong> Planes take 3 hits (+1 pt). Bail out before crashing, deploy your parachute before hitting the grass, and run into the central barn for a fresh biplane! Shooting a bailed-out rival awards +2 pts; crashing your own occupied plane or splatting costs 1 pt.
+            </p>
+          </section>
+        </div>
+        <form method="dialog" class="modal-footer">
+          <button type="submit" class="btn btn-primary" autofocus>On With the Show!</button>
+        </form>
+      </div>
+    </dialog>
+
+    <!-- Credits & Open-Source Attribution Dialog -->
+    <dialog id="creditsDialog" closedby="any" aria-labelledby="creditsDialogTitle">
+      <div class="modal-header">
+        <h1 id="creditsDialogTitle">Credits &amp; Open-Source License</h1>
+        <button type="button" class="btn-close" command="close" commandfor="creditsDialog" aria-label="Close credits">✕</button>
+      </div>
+      <div class="modal-body">
+        <section class="panel-card">
+          <h2>Original Creators (2004)</h2>
+          <p>
+            <strong>Bluetooth Biplanes</strong> (<em>BT Biplanes</em>) was originally created and published in <strong>2004</strong> by
+            <strong>Morpheme Ltd.</strong> (Morpheme Wireless, London, UK — co-founded by Matt Spall), winner of the
+            <strong>2005 BAFTA Award for Best Mobile Game</strong>. All credit and gratitude for the iconic game design, characters, dialogue, artwork, and melodies belong to the original Morpheme development team.
+          </p>
+        </section>
+        <section class="panel-card">
+          <h2>Community Preservation &amp; Open-Source Port</h2>
+          <p>
+            This project is a <strong>free, non-commercial, open-source (GPL-3.0)</strong> cross-platform web recreation built to keep classic peer-to-peer dogfighting alive across modern browsers and mobile devices with zero backend servers.
+          </p>
+          <ul class="key-list">
+            <li><strong>Original J2ME Engine &amp; Design:</strong> Morpheme Ltd. (2004)</li>
+            <li><strong>Community Research Acknowledgments:</strong> <code>TheRealPinkie/BT_Biplanes_src</code> &amp; <code>regular-dev/biplanes-revival</code> (regular-dev, xion, punchingdig, DvaMishkiLapa)</li>
+            <li><strong>Modern Web Features:</strong> 4x xBR edge-directed pixel-art upscaling, Web Audio MIDI synthesis, and serverless WebRTC P2P discovery via Trystero (Nostr + WebTorrent).</li>
+          </ul>
+        </section>
+        <form method="dialog" class="modal-footer">
+          <button type="submit" class="btn btn-primary" autofocus>Close</button>
+        </form>
+      </div>
+    </dialog>
+
+    <script type="module" src="/src/main.ts"></script>
+  </body>
+</html>

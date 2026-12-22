@@ -1,0 +1,20 @@
+{
+  "name": "bt-biplanes",
+  "version": "1.0.0",
+  "description": "Open-source cross-platform HTML5 & serverless WebRTC P2P recreation of the 2004 J2ME classic Bluetooth Biplanes by Morpheme Ltd.",
+  "type": "module",
+  "license": "GPL-3.0-or-later",
+  "scripts": {
+    "dev": "vite",
+    "build": "tsc --noEmit && vite build",
+    "preview": "vite preview"
+  },
+  "dependencies": {
+    "invokers-polyfill": "^0.5.2",
+    "trystero": "^0.20.1"
+  },
+  "devDependencies": {
+    "typescript": "^5.7.2",
+    "vite": "^6.0.5"
+  }
+}

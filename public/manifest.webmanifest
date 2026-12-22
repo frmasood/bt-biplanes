@@ -1,0 +1,17 @@
+{
+  "name": "BT Biplanes — Open P2P Edition",
+  "short_name": "BT Biplanes",
+  "description": "Open-source cross-platform HTML5 & serverless WebRTC P2P recreation of the 2004 classic Bluetooth Biplanes.",
+  "start_url": "./",
+  "display": "standalone",
+  "orientation": "landscape",
+  "background_color": "#061320",
+  "theme_color": "#071a2c",
+  "icons": [
+    {
+      "src": "./icon.png",
+      "sizes": "16x16 32x32 64x64",
+      "type": "image/png"
+    }
+  ]
+}
