@@ -69,6 +69,7 @@ function makePlane(
     turnCd: 0,
     fireCd: 0,
     respawnTimer: 0,
+    downedVy: 0,
     score: 0,
     shotsFired: 0,
     shotsHit: 0,
@@ -216,18 +217,35 @@ export class BiplanesSim {
     p.throttling = false;
     p.pilotState = 0;
     p.respawnTimer = 0;
+    p.downedVy = 0;
     for (const s of p.smoke) s.x = -1;
     for (const b of p.bullets) b.y = 255;
   }
 
-  private explodePlane(p: PlaneEntity): void {
+  /** Mid-air 3rd hit: plane catches heavy fire, loses power/controls, and plunges to crash into the ground! */
+  private cripplePlane(p: PlaneEntity): void {
+    this.soundQueue.push('downed');
+    p.state = 4;
+    p.throttling = false;
+    p.perfectRun = false;
+    p.damage = 3;
+    p.downedVy = 55;
+    p.respawnTimer = 0;
+    p.turnCd = 1;
+  }
+
+  /** Ground or barn impact: plane smashes onto the terrain in burning wreckage & bouncing debris */
+  private crashPlaneOnGround(p: PlaneEntity, fromDownedDive = false): void {
     this.soundQueue.push('explode');
     p.state = 2;
     p.frame = 0;
     p.perfectRun = false;
     p.damage = 0;
+    p.downedVy = 0;
+    // Start respawn timer partially advanced if it already spent time plunging from the sky
+    p.respawnTimer = fromDownedDive ? 22 : 6;
     const halfSin = fpSin(p.angle) >> 1;
-    this.spawnSparks(25, p.x, p.y, halfSin - 100, halfSin + 100, -270, -50);
+    this.spawnSparks(24, p.x, p.y, halfSin - 110, halfSin + 110, -250, -45);
   }
 
   private spawnSparks(
@@ -311,7 +329,7 @@ export class BiplanesSim {
   }
 
   private actionEjectOrChute(p: PlaneEntity): void {
-    if (p.state === 2) return;
+    if (p.state === 2 || p.state === 4) return;
     if (p.state !== 1 || p.pilotState !== 0) {
       if (p.pilotState === 1) {
         p.pilotVy += -60;
@@ -361,7 +379,7 @@ export class BiplanesSim {
       }
       return;
     }
-    if (p.state === 0) return;
+    if (p.state !== 1) return;
     if ((p.orientation === 2 && dir === 2) || (p.orientation === 3 && dir === 3)) {
       p.frame--;
       if (p.frame < 0) p.frame = 15;
@@ -374,7 +392,7 @@ export class BiplanesSim {
   }
 
   private actionAccelerate(p: PlaneEntity): void {
-    if (p.pilotState !== 0) return;
+    if (p.pilotState !== 0 || p.state >= 2) return;
     p.throttling = true;
     if (p.state === 0) {
       p.speed += 16;
@@ -609,8 +627,29 @@ export class BiplanesSim {
       if (stallDrop > climbVy) {
         p.throttling = false;
       }
+    } else if (p.state === 4) {
+      // Crippled fiery nosedive: engine dead, gravity pulls nose down and accelerates toward ground!
+      p.downedVy = Math.min(370, p.downedVy + 22);
+      const fwdSpeed = Math.min(p.speed, 210);
+      p.fpX += (fpSin(p.angle) * fwdSpeed) >> 7;
+      const residualLift = (fpCos(p.angle) * Math.min(p.speed, 110)) >> 7;
+      p.fpY += Math.max(45, p.downedVy - residualLift);
+      p.speed = Math.max(90, p.speed - 4);
+
+      if (p.turnCd === 0) {
+        if (p.frame !== 12) {
+          if (p.frame < 5 || p.frame > 12) {
+            p.frame--;
+            if (p.frame < 0) p.frame = 15;
+          } else if (p.frame > 4 && p.frame < 12) {
+            p.frame++;
+          }
+          p.angle = p.orientation === 2 ? PLANE_ANGLES[p.frame] : PLANE_ANGLES[p.frame + 16];
+        }
+        p.turnCd = 2;
+      }
     } else if (p.state === 2) {
-      // Explosion frames 0..6 (7 frames)
+      // Ground crash burning wreck frames 0..6 (7 ticks)
       if (p.frame < 7) {
         p.frame++;
       } else {
@@ -679,13 +718,18 @@ export class BiplanesSim {
     let px = p.pilotFpX >> 6;
     const py = p.pilotFpY >> 6;
 
-    // Plane crash into ground or barn
-    if (p.state < 2 && (p.y > 182 || (p.y > 164 && p.x > 104 && p.x < 150))) {
-      this.explodePlane(p);
-      if (p.pilotState === 0) {
+    // Plane crash into ground or barn (either live flight or crippled fiery nosedive!)
+    const hitBarn = p.y > 164 && p.x > 104 && p.x < 150;
+    const hitGround = p.y > 182;
+    if ((p.state < 2 || p.state === 4) && (hitGround || hitBarn)) {
+      const wasDowned = p.state === 4;
+      p.y = hitBarn && p.y <= 176 ? 166 : 184;
+      p.fpY = p.y << 6;
+      if (!wasDowned && p.pilotState === 0) {
         p.score = Math.max(0, p.score - 1);
         this.notifyScoreChanged();
       }
+      this.crashPlaneOnGround(p, wasDowned);
     }
 
     // Pilot touches ground
@@ -795,7 +839,7 @@ export class BiplanesSim {
 
       if (!enemy.active) continue;
 
-      // 1. Bullet vs enemy plane
+      // 1. Bullet vs enemy plane (3rd hit disables plane in flames -> crashes into ground!)
       if (enemy.state < 2) {
         const dx = Math.abs(b.x - ex);
         const dy = Math.abs(b.y - ey);
@@ -803,7 +847,7 @@ export class BiplanesSim {
           enemy.damage++;
           enemy.perfectRun = false;
           if (enemy.damage > 2) {
-            this.explodePlane(enemy);
+            this.cripplePlane(enemy);
             if (enemy.pilotState === 0) {
               p.score++;
               this.notifyScoreChanged();
@@ -848,16 +892,17 @@ export class BiplanesSim {
       }
     }
 
-    // Smoke & fire trail advancement
-    if (p.state < 2 && p.damage > 0) {
-      if (p.damage === 2) {
+    // Smoke & fire trail advancement (active during damaged flight AND crippled fiery nosedive!)
+    if ((p.state < 2 && p.damage > 0) || p.state === 4) {
+      const dmgLevel = p.state === 4 ? 3 : p.damage;
+      if (dmgLevel >= 2) {
         p.fireAnim = (p.fireAnim + 1) % 3;
       }
       let spawnedThisTick = false;
       for (let i = 5; i >= 0; i--) {
         const sm = p.smoke[i];
         if (sm.x === -1) {
-          if (!spawnedThisTick && this.randInt(12) < p.damage * 2) {
+          if (!spawnedThisTick && this.randInt(12) < dmgLevel * 3) {
             sm.x = p.fpX >> 6;
             sm.y = p.fpY >> 6;
             sm.frame = 0;

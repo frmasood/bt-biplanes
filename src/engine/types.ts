@@ -3,8 +3,9 @@ export type TeamOrientation = 2 | 3; // 3 = Blue (Left spawn, faces Right), 2 = 
 export type PlaneState =
   | 0 // Runway takeoff roll
   | 1 // Airborne flight
-  | 2 // Exploding (7 frames)
-  | 3; // Destroyed / waiting 50 ticks for respawn (if pilot did not bail out)
+  | 2 // Ground crash impact & burning wreck (7 ticks)
+  | 3 // Post-crash respawn cooldown
+  | 4; // Crippled / shot-down fiery nosedive until ground impact!
 
 export type PilotState =
   | 0 // Inside cockpit
@@ -65,6 +66,7 @@ export interface PlaneEntity {
   turnCd: number; // j
   fireCd: number; // k
   respawnTimer: number; // l
+  downedVy: number; // downward fall velocity during crippled fiery nosedive (state === 4)
 
   score: number; // m
   shotsFired: number; // n
@@ -113,6 +115,7 @@ export type MatchMode = 'ai' | 'local' | 'p2p-host' | 'p2p-guest';
 export type SoundEvent =
   | 'shoot'
   | 'hit'
+  | 'downed'
   | 'explode'
   | 'eject'
   | 'chute'
