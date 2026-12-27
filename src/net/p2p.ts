@@ -1,7 +1,7 @@
 import { joinRoom as joinNostrRoom, selfId } from 'trystero/nostr';
 import { joinRoom as joinTorrentRoom } from 'trystero/torrent';
 import type { Room } from 'trystero';
-import type { PlayerInput, SoundEvent, WorldSnapshot } from '../engine/types';
+import type { PlaneEntity, PlayerInput, SoundEvent, SparkParticle, WorldSnapshot } from '../engine/types';
 
 const APP_ID = 'bt-biplanes-open-p2p-2004-v1';
 const GLOBAL_LOBBY_ROOM = 'global-open-sky-lobby';
@@ -44,6 +44,163 @@ export type MatchHelloPacket = {
   role: 'host' | 'guest';
 };
 
+// Compact tuple wire format (~240 bytes vs ~4,500 bytes full JSON — 16x smaller, zero HoL fragmentation!)
+type CompactPlane = [
+  number, number, number, number, number, number, number, number, number,
+  number, number, number, number, number, number, number, number, number, number,
+  number, number, number, number, number, number, number, number
+];
+
+interface CompactStateWire {
+  t: number; // tick
+  w: number; // winScore
+  wi: -1 | 0 | 1; // winnerIndex
+  sf: number; // scoreFlashTimer
+  zx: number; // zeppelinFpX
+  zy: number; // zeppelinY
+  c: number[]; // [c0x, c0y, c1x, c1y]
+  p: [CompactPlane, CompactPlane];
+  sp?: number[]; // flat triplets [fpX, fpY, spriteIdx, ...] ONLY for active sparks!
+  tn?: [number, 2 | 3, string, number]; // optional taunt
+  sn?: SoundEvent[]; // optional sounds
+}
+
+function packPlane(pl: PlaneEntity): CompactPlane {
+  return [
+    pl.state,
+    pl.fpX,
+    pl.fpY,
+    pl.frame,
+    pl.speed,
+    pl.angle,
+    pl.score,
+    pl.accuracy,
+    pl.damage,
+    pl.fireAnim,
+    pl.fireCd,
+    pl.turnCd,
+    pl.dirtHitX,
+    pl.dirtHitY,
+    pl.dirtHitFrame,
+    pl.invincibleTicks,
+    pl.pilotState,
+    pl.pilotFpX,
+    pl.pilotFpY,
+    pl.pilotFrame,
+    pl.chuteTilt,
+    pl.bullets[0].x,
+    pl.bullets[0].y,
+    pl.bullets[0].angle,
+    pl.bullets[1].x,
+    pl.bullets[1].y,
+    pl.bullets[1].angle,
+  ];
+}
+
+export function packHostState(pkt: HostStatePacket): string {
+  const w = pkt.world;
+  const activeSparks: number[] = [];
+  for (const sp of w.sparks) {
+    if (sp.fpX !== -1) {
+      activeSparks.push(sp.fpX, sp.fpY, sp.spriteIdx);
+    }
+  }
+  const wire: CompactStateWire = {
+    t: w.tick,
+    w: w.winScore,
+    wi: w.winnerIndex,
+    sf: w.scoreFlashTimer,
+    zx: w.zeppelinFpX,
+    zy: w.zeppelinY,
+    c: [w.clouds[0]?.x ?? 60, w.clouds[0]?.y ?? 40, w.clouds[1]?.x ?? 180, w.clouds[1]?.y ?? 60],
+    p: [packPlane(w.planes[0]), packPlane(w.planes[1])],
+  };
+  if (activeSparks.length > 0) wire.sp = activeSparks;
+  if (w.taunt) {
+    wire.tn = [w.taunt.portraitIdx, w.taunt.orientation, w.taunt.text, w.taunt.timer];
+  }
+  if (pkt.sounds.length > 0) wire.sn = pkt.sounds;
+  return JSON.stringify(wire);
+}
+
+export function unpackHostState(raw: string, template: WorldSnapshot): HostStatePacket {
+  const wire = JSON.parse(raw) as CompactStateWire;
+
+  const hydratePlane = (idx: 0 | 1, cp: CompactPlane): PlaneEntity => {
+    const base = template.planes[idx];
+    const x = cp[1] >> 6;
+    const y = cp[2] >> 6;
+    return {
+      ...base,
+      state: cp[0] as PlaneEntity['state'],
+      fpX: cp[1],
+      fpY: cp[2],
+      x,
+      y,
+      prevX: x,
+      prevY: y,
+      frame: cp[3],
+      speed: cp[4],
+      angle: cp[5],
+      score: cp[6],
+      accuracy: cp[7],
+      damage: cp[8],
+      fireAnim: cp[9],
+      fireCd: cp[10],
+      turnCd: cp[11],
+      dirtHitX: cp[12],
+      dirtHitY: cp[13],
+      dirtHitFrame: cp[14],
+      invincibleTicks: cp[15],
+      pilotState: cp[16] as PlaneEntity['pilotState'],
+      pilotFpX: cp[17],
+      pilotFpY: cp[18],
+      prevPilotX: cp[17] >> 6,
+      prevPilotY: cp[18] >> 6,
+      pilotFrame: cp[19],
+      chuteTilt: cp[20],
+      bullets: [
+        { x: cp[21], y: cp[22], angle: cp[23], age: cp[22] === 255 ? 0 : 2 },
+        { x: cp[24], y: cp[25], angle: cp[26], age: cp[25] === 255 ? 0 : 2 },
+      ],
+      smoke: base.smoke,
+    };
+  };
+
+  const sparks: SparkParticle[] = [];
+  if (wire.sp) {
+    for (let i = 0; i < wire.sp.length; i += 3) {
+      sparks.push({
+        fpX: wire.sp[i],
+        fpY: wire.sp[i + 1],
+        vx: 0,
+        vy: 0,
+        spriteIdx: wire.sp[i + 2],
+      });
+    }
+  }
+
+  const world: WorldSnapshot = {
+    tick: wire.t,
+    winScore: wire.w,
+    winnerIndex: wire.wi,
+    scoreFlashTimer: wire.sf,
+    zeppelinFpX: wire.zx,
+    zeppelinY: wire.zy,
+    clouds: [
+      { x: wire.c[0], y: wire.c[1], moveLeft: false },
+      { x: wire.c[2], y: wire.c[3], moveLeft: true },
+    ],
+    planes: [hydratePlane(0, wire.p[0]), hydratePlane(1, wire.p[1])],
+    sparks,
+    taunt: wire.tn
+      ? { portraitIdx: wire.tn[0], orientation: wire.tn[1], text: wire.tn[2], timer: wire.tn[3] }
+      : null,
+  };
+
+  return { world, sounds: wire.sn ?? [] };
+}
+
 export class ServerlessP2PManager {
   public readonly myPeerId = selfId;
   public lobbyPeers = new Set<string>();
@@ -60,7 +217,7 @@ export class ServerlessP2PManager {
 
   private matchRooms: Room[] = [];
   private activeTransportIdx = -1;
-  private sendStateFns: ((pkt: HostStatePacket, peerId?: string) => void)[] = [];
+  private sendStateFns: ((raw: string, peerId?: string) => void)[] = [];
   private sendInputFns: ((pkt: GuestInputPacket, peerId?: string) => void)[] = [];
   private sendHelloFns: ((pkt: MatchHelloPacket, peerId?: string) => void)[] = [];
   private sendRematchFns: ((n: number, peerId?: string) => void)[] = [];
@@ -70,7 +227,7 @@ export class ServerlessP2PManager {
   public onMatchPeerConnected: ((peerId: string) => void) | null = null;
   public onMatchPeerDisconnected: ((peerId: string) => void) | null = null;
   public onMatchHello: ((pkt: MatchHelloPacket, peerId: string) => void) | null = null;
-  public onHostState: ((pkt: HostStatePacket) => void) | null = null;
+  public onHostStateRaw: ((raw: string) => void) | null = null;
   public onGuestInput: ((pkt: GuestInputPacket) => void) | null = null;
   public onRematchRequest: (() => void) | null = null;
 
@@ -182,7 +339,9 @@ export class ServerlessP2PManager {
   /** Join a 1v1 dogfight room directly P2P over both Nostr & WebTorrent signaling swarms */
   public joinMatchRoom(rawCode: string, hello: MatchHelloPacket): string {
     this.leaveMatchRoom();
-    const code = rawCode.trim().toUpperCase().replace(/[^A-Z0-9]/g, '').slice(0, 10) || ServerlessP2PManager.generateRoomCode();
+    const code =
+      rawCode.trim().toUpperCase().replace(/[^A-Z0-9]/g, '').slice(0, 10) ||
+      ServerlessP2PManager.generateRoomCode();
     const roomTopic = `match-${code}`;
 
     const wireRoom = (room: Room, transportIdx: number) => {
@@ -193,7 +352,7 @@ export class ServerlessP2PManager {
       const [sendPong, getPong] = room.makeAction<number>('po');
       const [sendRematch, getRematch] = room.makeAction<number>('rm');
 
-      this.sendStateFns[transportIdx] = (pkt, peer) => sendStateRaw(JSON.stringify(pkt), peer);
+      this.sendStateFns[transportIdx] = (raw, peer) => sendStateRaw(raw, peer);
       this.sendInputFns[transportIdx] = (pkt, peer) => sendInput(pkt, peer);
       this.sendHelloFns[transportIdx] = (pkt, peer) => sendHello(pkt, peer);
       this.sendRematchFns[transportIdx] = (n, peer) => sendRematch(n, peer);
@@ -203,7 +362,6 @@ export class ServerlessP2PManager {
         if (!this.connectedPeerId) {
           this.connectedPeerId = peerId;
           this.activeTransportIdx = transportIdx;
-          // Once matched 1v1, unlist from open public rooms
           this.stopAdvertising();
         }
         sendHello(hello, peerId);
@@ -235,11 +393,7 @@ export class ServerlessP2PManager {
 
       getStateRaw((raw, peerId) => {
         if (peerId === this.connectedPeerId && this.activeTransportIdx === transportIdx) {
-          try {
-            this.onHostState?.(JSON.parse(raw) as HostStatePacket);
-          } catch {
-            // ignore malformed packet
-          }
+          this.onHostStateRaw?.(raw);
         }
       });
 
@@ -307,7 +461,7 @@ export class ServerlessP2PManager {
     const fn = this.sendStateFns[this.activeTransportIdx];
     if (fn) {
       try {
-        fn(pkt, this.connectedPeerId);
+        fn(packHostState(pkt), this.connectedPeerId);
       } catch {
         // ignore transient WebRTC buffer pressure
       }

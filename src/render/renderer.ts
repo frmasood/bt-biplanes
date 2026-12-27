@@ -950,11 +950,14 @@ export class GameRenderer {
       this.drawImg(dirt.img, dirt.scale, p.dirtHitX, p.dirtHitY, 'bc');
     }
 
-    // Bullets — sleek directional WWI metallic tracer rounds aligned to velocity angle
+    // Bullets — sleek directional WWI metallic tracer rounds interpolated smoothly at 60/120fps
     for (const b of p.bullets) {
       if (b.y === 255) continue;
-      const bx = (b.x + 1.5) * SCALE;
-      const by = (b.y + 1.5) * SCALE;
+      const stepDx = (fpSin(b.angle) * 10) >> 7;
+      const stepDy = -((fpCos(b.angle) * 10) >> 7);
+      const back = this.graphicsStyle === 'hd' && b.age > 1 ? 1 - interp : 0;
+      const bx = (b.x - stepDx * back + 1.5) * SCALE;
+      const by = (b.y - stepDy * back + 1.5) * SCALE;
       if (this.graphicsStyle === 'hd') {
         const rad = (b.angle * Math.PI) / 180;
         ctx.save();

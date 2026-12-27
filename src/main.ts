@@ -3,7 +3,8 @@ import { RetroSoundEngine } from './audio/sound';
 import { AI_PROFILES, BLUE_PILOTS, TICK_MS } from './engine/math';
 import { BiplanesSim, EMPTY_INPUT } from './engine/sim';
 import type { PlayerInput } from './engine/types';
-import { ServerlessP2PManager, type PublicRoomAdvertisement } from './net/p2p';
+import { SnapshotInterpolator } from './net/interpolator';
+import { ServerlessP2PManager, unpackHostState } from './net/p2p';
 import { loadAllAssets } from './render/assets';
 import { GameRenderer } from './render/renderer';
 
@@ -91,6 +92,7 @@ async function bootstrap(): Promise<void> {
   const renderer = new GameRenderer(canvas, assets);
   const sim = new BiplanesSim(assets.meta.strings.tt);
   const p2p = new ServerlessP2PManager();
+  const guestInterpolator = new SnapshotInterpolator();
 
   let gameStarted = false;
   let waitingForPeer = false;
@@ -122,6 +124,7 @@ async function bootstrap(): Promise<void> {
 
   // P2P Guest input state
   let localEjectSeq = 0;
+  let lastSentInputSig = '';
   let lastProcessedGuestEjectSeq = 0;
   let remoteGuestInput: PlayerInput = { ...EMPTY_INPUT };
 
@@ -357,7 +360,9 @@ async function bootstrap(): Promise<void> {
     gameStarted = true;
     lastProcessedGuestEjectSeq = 0;
     localEjectSeq = 0;
+    lastSentInputSig = '';
     remoteGuestInput = { ...EMPTY_INPUT };
+    guestInterpolator.reset();
 
     const cleanCode = p2p.joinMatchRoom(code, {
       name: cfg.callsign,
@@ -518,29 +523,24 @@ async function bootstrap(): Promise<void> {
     };
   };
 
-  p2p.onHostState = (pkt) => {
+  p2p.onHostStateRaw = (raw) => {
     if (sim.mode !== 'p2p-guest') return;
-    // Preserve previous positions for smooth 60fps interpolation on Guest!
-    const prev0 = sim.state.planes[0];
-    const prev1 = sim.state.planes[1];
-    const nextWorld = pkt.world;
-    nextWorld.planes[0].prevX = prev0.x;
-    nextWorld.planes[0].prevY = prev0.y;
-    nextWorld.planes[0].prevPilotX = prev0.pilotFpX >> 6;
-    nextWorld.planes[0].prevPilotY = prev0.pilotFpY >> 6;
-    nextWorld.planes[1].prevX = prev1.x;
-    nextWorld.planes[1].prevY = prev1.y;
-    nextWorld.planes[1].prevPilotX = prev1.pilotFpX >> 6;
-    nextWorld.planes[1].prevPilotY = prev1.pilotFpY >> 6;
-
-    sim.state = nextWorld;
-    for (const ev of pkt.sounds) {
-      sound.playEvent(ev);
+    try {
+      const pkt = unpackHostState(raw, sim.state);
+      const accepted = guestInterpolator.push(pkt.world, performance.now());
+      if (accepted) {
+        for (const ev of pkt.sounds) {
+          sound.playEvent(ev);
+        }
+      }
+    } catch {
+      // ignore malformed packet
     }
   };
 
   p2p.onRematchRequest = () => {
     renderer.resetVictoryAnimation();
+    guestInterpolator.reset();
     hideStatusOverlay();
     if (sim.mode === 'p2p-host') {
       const cfg = getCommonSettings();
@@ -590,6 +590,16 @@ async function bootstrap(): Promise<void> {
     }
 
     if (!waitingForPeer) {
+      if (sim.mode === 'p2p-guest') {
+        // Send Guest input IMMEDIATELY whenever any key/touch changes (cuts input latency by up to 50ms!)
+        const liveInp = readLocalP1Input();
+        const sig = `${+liveInp.up}${+liveInp.down}${+liveInp.left}${+liveInp.right}${+liveInp.fire}:${localEjectSeq}`;
+        if (sig !== lastSentInputSig) {
+          lastSentInputSig = sig;
+          p2p.sendGuestInput(liveInp, localEjectSeq);
+        }
+      }
+
       accumulator += dt;
       while (accumulator >= TICK_MS) {
         accumulator -= TICK_MS;
@@ -616,8 +626,20 @@ async function bootstrap(): Promise<void> {
       }
     }
 
+    // For Guest, sample the adaptive jitter-buffer interpolator at full 60/120Hz!
+    let renderWorld = sim.state;
+    let renderAlpha = waitingForPeer ? 1 : accumulator / TICK_MS;
+    if (sim.mode === 'p2p-guest' && !waitingForPeer) {
+      const sampled = guestInterpolator.sample(dt);
+      if (sampled) {
+        renderWorld = sampled.world;
+        renderAlpha = sampled.alpha;
+        sim.state = sampled.world; // keeps HUD & victory check synced to smooth render state
+      }
+    }
+
     // Update top HUD pills
-    const [p0, p1] = sim.state.planes;
+    const [p0, p1] = renderWorld.planes;
     blueHud.textContent = `${p0.pilotName}: ${p0.score}`;
     redHud.textContent = `${p1.pilotName}: ${p1.score}`;
     if (!netHud.hidden) {
@@ -627,9 +649,9 @@ async function bootstrap(): Promise<void> {
     }
 
     // Show Play Again banner after Victory Parade plays for a few seconds
-    if (sim.state.winnerIndex !== -1) {
-      if (victoryShownForWinner !== sim.state.winnerIndex) {
-        victoryShownForWinner = sim.state.winnerIndex;
+    if (renderWorld.winnerIndex !== -1) {
+      if (victoryShownForWinner !== renderWorld.winnerIndex) {
+        victoryShownForWinner = renderWorld.winnerIndex;
         window.setTimeout(() => {
           if (sim.state.winnerIndex === -1) return;
           const winPlane = sim.state.planes[sim.state.winnerIndex];
@@ -647,9 +669,8 @@ async function bootstrap(): Promise<void> {
     }
 
     if (!renderPaused) {
-      const alpha = waitingForPeer ? 1 : accumulator / TICK_MS;
       const localIdx = sim.mode === 'p2p-guest' ? 1 : 0;
-      renderer.renderWorld(sim.state, alpha, localIdx);
+      renderer.renderWorld(renderWorld, renderAlpha, localIdx);
     }
 
     requestAnimationFrame(frame);
